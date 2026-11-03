@@ -243,9 +243,8 @@ def parse_image(path: Path, doc_id: str, options: ParseOptions) -> ParsedDocumen
     )
 
 
-def parse_text_file(path: Path, doc_id: str) -> ParsedDocument:
-    started = time.perf_counter()
-    text = path.read_text(encoding="utf-8")
+def text_page(text: str, *, doc_id: str, number: int = 1) -> Page:
+    """One page of plain text, cut into one block per non-empty line."""
     blocks: list[Block] = []
     offset = 0
     for line in text.split("\n"):
@@ -254,23 +253,38 @@ def parse_text_file(path: Path, doc_id: str) -> ParsedDocument:
             start = offset + len(line) - len(line.lstrip())
             blocks.append(
                 Block(
-                    id=f"{doc_id}:p1:b{len(blocks)}",
-                    page=1,
+                    id=f"{doc_id}:p{number}:b{len(blocks)}",
+                    page=number,
                     text=stripped,
                     char_span=(start, start + len(stripped)),
                     source="plain_text",
                 )
             )
         offset += len(line) + 1
-    page = Page(number=1, width=0.0, height=0.0, text=text, route="plain_text", source="plain_text")
+    page = Page(
+        number=number, width=0.0, height=0.0, text=text, route="plain_text", source="plain_text"
+    )
     page.blocks = blocks
+    return page
+
+
+def parse_text(
+    pages: str | Sequence[str], *, doc_id: str = "text", source_path: str = "<text>"
+) -> ParsedDocument:
+    """Plain text (one string, or one string per page) as a :class:`ParsedDocument`."""
+    started = time.perf_counter()
+    texts = [pages] if isinstance(pages, str) else list(pages)
     return ParsedDocument(
         doc_id=doc_id,
-        source_path=str(path),
+        source_path=source_path,
         parser="plain_text",
-        pages=[page],
+        pages=[text_page(t, doc_id=doc_id, number=i) for i, t in enumerate(texts, start=1)],
         timings_ms={"total": _ms(started)},
     )
+
+
+def parse_text_file(path: Path, doc_id: str) -> ParsedDocument:
+    return parse_text(path.read_text(encoding="utf-8"), doc_id=doc_id, source_path=str(path))
 
 
 def _check_suffix(path: Path) -> str:

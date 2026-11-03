@@ -318,3 +318,16 @@ def test_page_pool_reports_unreadable_files(tmp_path: Path) -> None:
     assert docs[0].error
     assert not docs[0].pages
     assert docs[1].pages[0].text.split("\n") == LINES
+
+
+def test_parse_text_builds_one_page_per_string_with_line_blocks() -> None:
+    from docfunnel.parse import parse_text
+
+    document = parse_text(["Title\n  first line\n\nsecond", "page two"], doc_id="t")
+    assert [p.number for p in document.pages] == [1, 2]
+    first = document.pages[0]
+    assert [b.id for b in first.blocks] == ["t:p1:b0", "t:p1:b1", "t:p1:b2"]
+    for block in first.blocks:
+        assert first.text[block.char_span[0] : block.char_span[1]] == block.text
+    assert document.pages[1].blocks[0].id == "t:p2:b0"
+    assert parse_text("one page").parser == "plain_text"
