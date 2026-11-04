@@ -1,6 +1,6 @@
 # Ask eval: `baseline: fake-mini, reference text`
 
-- Created: 2026-11-04T11:50:20+00:00; docfunnel 0.1.0
+- Created: 2026-11-04T11:52:47+00:00; docfunnel 0.1.0
 - Dataset: `data/synthetic/pdf` (manifest sha256 `930684d54d91`, QA sha256 `e1518e702554`)
 - 587 questions (518 answerable) over 50 documents; text from: reference text
 - Provider `fake:fake-mini`; chunks: 675, budget 200, mean 89.8 tokens; retrieve = `bm25` top 5, searching with the bank retrieval query
@@ -23,12 +23,12 @@ Gold chunk = a chunk on the gold page that overlaps the gold quote.
 
 | Retriever | Query | Questions | Recall@1 | Recall@3 | Recall@5 | Recall@10 | MRR | Index ms (mean/doc) | Search ms (p50) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| bm25 | bank | 518 | 87.8% | 99.4% | 100.0% | 100.0% | 0.9361 | 0.659 | 0.017 |
-| bm25 | question | 518 | 62.0% | 73.0% | 77.0% | 77.6% | 0.6751 | 0.659 | 0.015 |
-| dense | bank | 518 | 75.1% | 95.2% | 99.2% | 99.8% | 0.8519 | 0.834 | 0.134 |
-| dense | question | 518 | 58.9% | 85.7% | 95.4% | 99.2% | 0.7369 | 0.834 | 0.127 |
-| hybrid | bank | 518 | 84.8% | 98.8% | 99.8% | 100.0% | 0.9184 | 1.44 | 0.156 |
-| hybrid | question | 518 | 66.0% | 89.6% | 95.8% | 99.4% | 0.7883 | 1.44 | 0.151 |
+| bm25 | bank | 518 | 87.8% | 99.4% | 100.0% | 100.0% | 0.9361 | 0.682 | 0.017 |
+| bm25 | question | 518 | 62.0% | 73.0% | 77.0% | 77.6% | 0.6751 | 0.682 | 0.014 |
+| dense | bank | 518 | 75.1% | 95.2% | 99.2% | 99.8% | 0.8519 | 0.844 | 0.128 |
+| dense | question | 518 | 58.9% | 85.7% | 95.4% | 99.2% | 0.7369 | 0.844 | 0.134 |
+| hybrid | bank | 518 | 84.8% | 98.8% | 99.8% | 100.0% | 0.9184 | 1.49 | 0.16 |
+| hybrid | question | 518 | 66.0% | 89.6% | 95.8% | 99.4% | 0.7883 | 1.49 | 0.152 |
 
 ## Answers
 
@@ -53,8 +53,8 @@ Gold chunk = a chunk on the gold page that overlaps the gold quote.
 | Input / output tokens | 1,158,231 / 17,296 | 499,935 / 17,306 |
 | Cost (price table) | $0.0000 | $0.0000 |
 | Projected cost per 1k questions | $0.2120 | $0.0999 |
-| Latency p50 / p95 | 0.081 / 0.209 ms | 0.068 / 0.114 ms |
-| Retrieval p50 | 0.001 ms | 0.019 ms |
+| Latency p50 / p95 | 0.085 / 0.224 ms | 0.071 / 0.125 ms |
+| Retrieval p50 | 0.001 ms | 0.02 ms |
 
 ### By document type
 
@@ -79,3 +79,12 @@ Gold chunk = a chunk on the gold page that overlaps the gold quote.
 | 2 | 100.0% (n=184) | 1,709 | 100.0% (n=184) | 835 |
 | 3 | 99.5% (n=208) | 2,243 | 99.5% (n=208) | 852 |
 | 4 | 96.2% (n=130) | 2,456 | 96.2% (n=130) | 928 |
+
+### By gold page (none: unanswerable)
+
+| Gold page (none: unanswerable) | full accuracy | full tokens/q | retrieve accuracy | retrieve tokens/q |
+| --- | ---: | ---: | ---: | ---: |
+| digital | 100.0% (n=298) | 2,035 | 100.0% (n=298) | 818 |
+| none | 91.3% (n=69) | 1,869 | 91.3% (n=69) | 1,173 |
+| scanned_heavy | 100.0% (n=116) | 1,767 | 100.0% (n=116) | 776 |
+| scanned_light | 100.0% (n=104) | 2,094 | 100.0% (n=104) | 819 |
