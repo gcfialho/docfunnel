@@ -97,6 +97,40 @@ jobs:
           name: parse-eval-report
           path: reports/ci-parse/
 
+  ask-eval:
+    name: Ask eval gate (retrieval, citations, full vs retrieve)
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      # BM25 only: the dense retriever (extra 'retrieve') is measured locally, and the gate
+      # skips metrics that are absent from the candidate run.
+      - run: uv sync --locked --extra synthetic
+      - name: Generate the synthetic PDF set with its question/answer ground truth
+        run: uv run docfunnel generate-pdfs --out data/synthetic/pdf
+      - name: Run the ask eval (fake provider, reference page text)
+        run: >
+          uv run docfunnel eval-ask --data data/synthetic/pdf
+          --provider fake --model fake-mini
+          --out reports/ci-ask --run-name "ci-${{ github.sha }}"
+      - name: Compare against committed baseline
+        run: >
+          uv run docfunnel compare-ask
+          reports/baseline/ask/report.json reports/ci-ask/report.json
+          --out reports/ci-ask/comparison.md
+      - name: Publish summary
+        if: always()
+        run: |
+          cat reports/ci-ask/comparison.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ask-eval-report
+          path: reports/ci-ask/
+
   docker:
     name: Docker build & smoke test
     needs: lint-and-test
@@ -109,3 +143,5 @@ jobs:
         run: |
           docker run --rm docfunnel:ci docfunnel extract examples/receipt_us.txt --no-include-calls
           docker run --rm docfunnel:ci docfunnel parse examples/invoice_multipage.pdf
+          docker run --rm docfunnel:ci docfunnel ask examples/invoice_multipage.pdf \
+            "What is the invoice number?" --fail-on-review

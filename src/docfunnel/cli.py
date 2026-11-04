@@ -503,6 +503,9 @@ def eval_ask(
     ocr_engine: Annotated[
         str, typer.Option("--ocr-engine", help="With --text-source parse")
     ] = "auto",
+    parse_workers: Annotated[
+        int | None, typer.Option(help="Parse worker processes (default: CPUs)")
+    ] = None,
     retriever: Annotated[str, typer.Option(help="Retriever for the retrieve strategy")] = "bm25",
     query: Annotated[
         str, typer.Option(help="Search with the bank's retrieval query or the raw question")
@@ -558,6 +561,7 @@ def eval_ask(
         dataset=data,
         text_source=text_source,  # type: ignore[arg-type]
         ocr_engine=ocr_engine,
+        parse_workers=parse_workers,
         retriever=retriever,
         query=query,  # type: ignore[arg-type]
         top_k=top_k,
