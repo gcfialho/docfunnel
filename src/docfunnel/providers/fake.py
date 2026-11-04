@@ -14,6 +14,14 @@ Two model names are understood:
 Fault decisions are a pure function of (model, fault kind, document text), so every
 run produces identical outputs. Nothing about its accuracy says anything about any
 real LLM.
+
+Ask-mode prompts (a ``<question>`` plus labelled excerpts, see
+:mod:`docfunnel.ask.prompts`) are answered by :mod:`docfunnel.providers.fake_ask`, with
+the same kind of fault injection keyed on the *question*, so a question gets the same
+fault whether the whole document or a few retrieved chunks are sent: malformed JSON
+(repaired by the extractor), a citation whose quote is not in the cited chunk or whose
+chunk id is wrong, and an invented answer without evidence to a question the excerpts
+do not answer.
 """
 
 from __future__ import annotations
@@ -25,6 +33,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from docfunnel.ask.prompts import Excerpt, parse_ask_prompt
 from docfunnel.normalize import parse_amount, parse_date
 from docfunnel.prompts import DOCUMENT_CLOSE, DOCUMENT_OPEN, REPAIR_MARKER
 from docfunnel.providers.base import (
@@ -33,6 +42,7 @@ from docfunnel.providers.base import (
     ProviderError,
     estimate_tokens,
 )
+from docfunnel.providers.fake_ask import answer_question
 
 
 @dataclass(frozen=True)
@@ -42,11 +52,16 @@ class FaultProfile:
     hallucination: float = 0.0  # a field absent from the document is filled in
     hard_failure: float = 0.0  # every answer for this document is unusable
     fenced_output: float = 0.3  # harmless: answer wrapped in a ```json fence
+    bad_citation: float = 0.0  # ask mode: the evidence does not support the answer
 
 
 FAULT_PROFILES: dict[str, FaultProfile] = {
     "fake-mini": FaultProfile(
-        malformed_json=0.10, schema_violation=0.06, hallucination=0.15, hard_failure=0.04
+        malformed_json=0.10,
+        schema_violation=0.06,
+        hallucination=0.15,
+        hard_failure=0.04,
+        bad_citation=0.08,
     ),
     "fake-pro": FaultProfile(hallucination=0.02),
 }
@@ -291,6 +306,10 @@ class FakeProvider:
 
     def complete(self, request: CompletionRequest) -> CompletionResponse:
         users = [m.content for m in request.messages if m.role == "user"]
+        parsed = parse_ask_prompt(users[0]) if users else None
+        if parsed is not None:
+            text = self._ask(request.model, *parsed, is_repair=REPAIR_MARKER in users[-1])
+            return self._response(request, text)
         if not users or DOCUMENT_OPEN not in users[0]:
             raise ProviderError("fake provider expects a <document> block", retryable=False)
         first = users[0]
@@ -318,6 +337,10 @@ class FakeProvider:
             elif roll("fence") < profile.fenced_output:
                 text = f"```json\n{text}\n```"
 
+        return self._response(request, text)
+
+    @staticmethod
+    def _response(request: CompletionRequest, text: str) -> CompletionResponse:
         prompt_chars = "".join(m.content for m in request.messages)
         return CompletionResponse(
             text=text,
@@ -325,6 +348,37 @@ class FakeProvider:
             input_tokens=estimate_tokens(prompt_chars),
             output_tokens=estimate_tokens(text),
         )
+
+    def _ask(self, model: str, question: str, excerpts: list[Excerpt], *, is_repair: bool) -> str:
+        profile = self._profiles.get(model, FaultProfile(fenced_output=0.0))
+
+        def roll(kind: str) -> float:
+            return self._roll(model, f"ask:{kind}", question)
+
+        found = answer_question(question, excerpts)
+        payload: dict[str, Any]
+        if found is None:
+            payload = {"answer": None, "evidence": []}
+            if roll("hallucination") < profile.hallucination:
+                payload = {"answer": "Not stated; probably 30 days", "evidence": []}
+        else:
+            evidence = {"chunk_id": found.chunk_id, "quote": found.quote}
+            if roll("bad_citation") < profile.bad_citation:
+                others = [e.chunk_id for e in excerpts if e.chunk_id != found.chunk_id]
+                if roll("bad_citation_kind") < 0.5 and others:
+                    evidence = {"chunk_id": others[0], "quote": found.quote}
+                else:
+                    evidence = {
+                        "chunk_id": found.chunk_id,
+                        "quote": f"The answer is {found.answer}",
+                    }
+            payload = {"answer": found.answer, "evidence": [evidence]}
+        text = json.dumps(payload, ensure_ascii=False)
+        if not is_repair and roll("malformed") < profile.malformed_json:
+            return "Answer:\n```json\n" + text[: len(text) // 2]
+        if roll("fence") < profile.fenced_output:
+            return f"```json\n{text}\n```"
+        return text
 
     @staticmethod
     def _hallucinate(payload: dict[str, Any], pick: float) -> dict[str, Any]:
