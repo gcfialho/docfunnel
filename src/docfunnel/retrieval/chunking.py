@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 
 from docfunnel.parse.markdown import block_groups, row_text
 from docfunnel.parse.model import Block, Page, ParsedDocument, Source
-from docfunnel.providers.base import estimate_tokens
+from docfunnel.tokens import estimate_tokens
 
 DEFAULT_CHUNK_TOKENS = 200
 """Default budget per chunk, in estimated tokens (~4 characters each)."""
