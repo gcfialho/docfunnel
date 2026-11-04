@@ -1,13 +1,13 @@
 [project]
 name = "docfunnel"
 version = "0.1.0"
-description = "CPU-first document pipeline: per-page PDF parsing and OCR routing, then schema-validated LLM extraction, with stage-level evals."
+description = "CPU-first document pipeline: per-page PDF parsing and OCR routing, layout-aware retrieval, then schema-validated LLM extraction and question answering with verified citations, with stage-level evals."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Guilherme Fialho", email = "guilhermec.fialho@gmail.com" }]
 requires-python = ">=3.12"
-keywords = ["llm", "document-ai", "ocr", "pdf", "evals", "pydantic", "structured-output", "invoices"]
+keywords = ["llm", "document-ai", "ocr", "pdf", "rag", "retrieval", "citations", "evals", "pydantic", "structured-output", "invoices"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
