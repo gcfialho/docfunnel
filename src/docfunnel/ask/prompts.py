@@ -59,7 +59,11 @@ Answer the question from the document excerpts.
 
 @cache
 def _schema_json() -> str:
-    return json.dumps(strict_schema(AskAnswer))
+    schema = strict_schema(AskAnswer)
+    # The class docstrings are for developers; the field descriptions are enough here.
+    schema.pop("description", None)
+    schema["properties"]["evidence"]["items"].pop("description", None)
+    return json.dumps(schema, separators=(",", ":"))
 
 
 def ask_output_schema() -> dict[str, Any]:

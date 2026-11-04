@@ -18,7 +18,8 @@ real LLM.
 Ask-mode prompts (a ``<question>`` plus labelled excerpts, see
 :mod:`docfunnel.ask.prompts`) are answered by :mod:`docfunnel.providers.fake_ask`, with
 the same kind of fault injection keyed on the *question*, so a question gets the same
-fault whether the whole document or a few retrieved chunks are sent: malformed JSON
+fault whether the whole document or a few retrieved chunks are sent (the document is
+identified by the chunk-id prefix of the excerpts): malformed JSON
 (repaired by the extractor), a citation whose quote is not in the cited chunk or whose
 chunk id is wrong, and an invented answer without evidence to a question the excerpts
 do not answer.
@@ -352,8 +353,13 @@ class FakeProvider:
     def _ask(self, model: str, question: str, excerpts: list[Excerpt], *, is_repair: bool) -> str:
         profile = self._profiles.get(model, FaultProfile(fenced_output=0.0))
 
+        # Key faults on the question and the document (the chunk-id prefix), not on the
+        # excerpts: the same question about the same document gets the same fault with
+        # full or retrieved context.
+        doc_id = excerpts[0].chunk_id.rsplit(":p", 1)[0] if excerpts else ""
+
         def roll(kind: str) -> float:
-            return self._roll(model, f"ask:{kind}", question)
+            return self._roll(model, f"ask:{kind}", f"{doc_id}|{question}")
 
         found = answer_question(question, excerpts)
         payload: dict[str, Any]

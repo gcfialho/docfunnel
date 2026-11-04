@@ -488,6 +488,145 @@ def compare_parse(
         raise typer.Exit(1)
 
 
+@app.command("eval-ask")
+def eval_ask(
+    data: Annotated[Path, typer.Option(help="Directory from generate-pdfs")] = Path(
+        "data/synthetic/pdf"
+    ),
+    out: Annotated[Path, typer.Option(help="Output directory for report.json/report.md")] = Path(
+        "reports/ask-latest"
+    ),
+    text_source: Annotated[
+        str,
+        typer.Option(help="reference (page reference text) | parse (parse stage on the PDFs)"),
+    ] = "reference",
+    ocr_engine: Annotated[
+        str, typer.Option("--ocr-engine", help="With --text-source parse")
+    ] = "auto",
+    retriever: Annotated[str, typer.Option(help="Retriever for the retrieve strategy")] = "bm25",
+    query: Annotated[
+        str, typer.Option(help="Search with the bank's retrieval query or the raw question")
+    ] = "bank",
+    top_k: Annotated[int, typer.Option(help="Chunks sent with retrieve")] = 5,
+    chunk_tokens: Annotated[int, typer.Option(help="Chunk size budget")] = DEFAULT_CHUNK_TOKENS,
+    strategy: Annotated[
+        list[str] | None, typer.Option("--strategy", help="full | retrieve (repeatable)")
+    ] = None,
+    price_as: Annotated[
+        str | None,
+        typer.Option(help="Also price the tokens at this model's list price ('' disables)"),
+    ] = "claude-haiku-5-5",
+    provider: ProviderOpt = None,
+    model: ModelOpt = None,
+    fallback: FallbackOpt = None,
+    cassette: CassetteOpt = None,
+    record: Annotated[
+        Path | None, typer.Option(help="Record every response of the primary model")
+    ] = None,
+    limit: Annotated[int | None, typer.Option(help="Only the first N documents")] = None,
+    workers: Annotated[int, typer.Option(help="Concurrent questions")] = 1,
+    run_name: Annotated[str | None, typer.Option(help="Name shown in reports")] = None,
+) -> None:
+    """Evaluate ask mode: retrieval recall@k, answers, citations, tokens; full vs retrieve."""
+    from docfunnel.evals.ask_eval import (
+        AskEvalConfig,
+        run_ask_eval,
+        summary_rows,
+        write_ask_report,
+    )
+
+    if not (data / "manifest.jsonl").is_file():
+        raise _fail(f"{data}/manifest.jsonl not found; run 'docfunnel generate-pdfs' first")
+    if text_source not in {"reference", "parse"}:
+        raise _fail("--text-source must be reference or parse")
+    if query not in {"bank", "question"}:
+        raise _fail("--query must be bank or question")
+    strategies = strategy or ["full", "retrieve"]
+    if not set(strategies) <= {"full", "retrieve"}:
+        raise _fail("--strategy must be full or retrieve")
+    try:
+        settings = _settings(provider, model, fallback, cassette)
+        extractor = build_extractor(settings)
+    except (ProviderNotConfiguredError, ValueError) as exc:
+        raise _fail(str(exc)) from exc
+    if record is not None:
+        primary = extractor.targets[0]
+        extractor.targets[0] = ModelTarget(
+            RecordingProvider(primary.provider, record), primary.model
+        )
+    config = AskEvalConfig(
+        dataset=data,
+        text_source=text_source,  # type: ignore[arg-type]
+        ocr_engine=ocr_engine,
+        retriever=retriever,
+        query=query,  # type: ignore[arg-type]
+        top_k=top_k,
+        chunk_tokens=chunk_tokens,
+        strategies=strategies,
+        price_as=price_as or None,
+        run_name=run_name,
+        limit=limit,
+        workers=workers,
+    )
+    provider_name, model_name = settings.primary
+    try:
+        report = run_ask_eval(config, extractor, provider=provider_name, model=model_name)
+    except (ImportError, ValueError, RuntimeError) as exc:
+        raise _fail(str(exc)) from exc
+    json_path, md_path = write_ask_report(report, out)
+    rows = summary_rows(report)
+    width = max(len(name) for name, _ in rows)
+    for name, value in rows:
+        typer.echo(f"{name:<{width}}  {value}")
+    typer.echo(f"\nWrote {json_path} and {md_path}")
+
+
+@app.command("compare-ask")
+def compare_ask(
+    baseline: Annotated[Path, typer.Argument(help="Baseline ask report.json")],
+    candidate: Annotated[Path, typer.Argument(help="Candidate ask report.json")],
+    max_recall_drop: float = 0.02,
+    max_accuracy_drop: float = 0.01,
+    max_citation_validity_drop: float = 0.01,
+    max_grounded_drop: float = 0.01,
+    max_hallucination_increase: float = 0.01,
+    max_token_increase: Annotated[
+        float, typer.Option(help="Relative, input tokens per question")
+    ] = 0.10,
+    max_savings_drop: float = 0.02,
+    out: Annotated[Path | None, typer.Option(help="Also write the comparison as Markdown")] = None,
+) -> None:
+    """Compare two ask eval runs; exit 1 on a regression (or different questions)."""
+    from docfunnel.evals.ask_eval import (
+        AskThresholds,
+        compare_ask_reports,
+        load_ask_report,
+        render_ask_comparison,
+    )
+
+    try:
+        base, cand = load_ask_report(baseline), load_ask_report(candidate)
+    except (OSError, ValueError) as exc:
+        raise _fail(str(exc)) from exc
+    thresholds = AskThresholds(
+        max_recall_drop=max_recall_drop,
+        max_accuracy_drop=max_accuracy_drop,
+        max_citation_validity_drop=max_citation_validity_drop,
+        max_grounded_drop=max_grounded_drop,
+        max_hallucination_increase=max_hallucination_increase,
+        max_token_increase=max_token_increase,
+        max_savings_drop=max_savings_drop,
+    )
+    comparison = compare_ask_reports(base, cand, thresholds)
+    markdown = render_ask_comparison(comparison, base, cand)
+    typer.echo(markdown)
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(markdown, encoding="utf-8")
+    if not comparison.passed:
+        raise typer.Exit(1)
+
+
 @app.command()
 def serve(
     host: str = "127.0.0.1",
