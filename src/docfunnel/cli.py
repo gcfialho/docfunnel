@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from dataclasses import replace
@@ -10,6 +11,7 @@ from typing import Annotated
 
 import typer
 
+from docfunnel.ask.schema import AskResult
 from docfunnel.config import Settings, build_extractor, parse_target
 from docfunnel.evals.compare import Thresholds, compare_reports, render_comparison
 from docfunnel.evals.dataset import DEFAULT_DATASET, file_sha256, load_dataset
@@ -19,9 +21,10 @@ from docfunnel.extractor import ModelTarget
 from docfunnel.loaders import UnsupportedDocumentError, load_document
 from docfunnel.providers.base import ProviderNotConfiguredError
 from docfunnel.providers.replay import RecordingProvider
+from docfunnel.retrieval.chunking import DEFAULT_CHUNK_TOKENS
 
 app = typer.Typer(
-    help="LLM structured extraction for receipts/invoices, with an evaluation harness.",
+    help="CPU-first document pipeline: parse, extract, ask, and evaluate each stage.",
     no_args_is_help=True,
     add_completion=False,
 )
@@ -202,6 +205,113 @@ def compare(
         out.write_text(markdown, encoding="utf-8")
     if not comparison.passed:
         raise typer.Exit(1)
+
+
+def _render_ask_text(result: AskResult) -> str:
+    context = result.context
+    if context.strategy == "retrieve":
+        saved = (
+            1 - context.context_tokens / context.document_tokens if context.document_tokens else 0
+        )
+        how = (
+            f"retrieve ({context.retriever}, top {context.top_k}): {len(context.chunk_ids)} of "
+            f"{context.document_chunks} chunks, ~{context.context_tokens:,} of "
+            f"~{context.document_tokens:,} tokens ({saved:.0%} less)"
+        )
+        if context.fallback == "no_hits":
+            how += "; nothing matched, so the whole document was sent"
+    else:
+        how = f"full: {context.document_chunks} chunks, ~{context.document_tokens:,} tokens"
+    lines = [f"Q: {result.question}", f"A: {result.answer if result.found else '(not found)'}"]
+    for c in result.citations:
+        where = f"p{c.page} {c.char_span}" if c.valid else str(c.problem)
+        mark = c.match if c.valid else "INVALID"
+        lines.append(f"   [{mark}] {c.chunk_id} {where}: {c.quote!r}")
+    if result.needs_review:
+        lines.append(f"   review: {', '.join(result.review_reasons)}")
+    usage = result.usage
+    cost = "unknown" if usage.cost_usd is None else f"${usage.cost_usd:.6f}"
+    lines.append(
+        f"   context {how}; {usage.calls} call(s), {usage.input_tokens:,} in / "
+        f"{usage.output_tokens:,} out tokens, {cost}, {usage.latency_ms:.0f} ms"
+    )
+    return "\n".join(lines)
+
+
+@app.command("ask")
+def ask_command(
+    source: Annotated[Path, typer.Argument(help="File (pdf/image/txt)")],
+    question: Annotated[str | None, typer.Argument(help="The question (omit with --bank)")] = None,
+    bank: Annotated[
+        str | None,
+        typer.Option(help="Ask every question of a document type's bank: invoice | contract"),
+    ] = None,
+    context: Annotated[str, typer.Option(help="full | retrieve | auto")] = "retrieve",
+    retriever: Annotated[str, typer.Option(help="bm25 | dense | hybrid")] = "bm25",
+    top_k: Annotated[int, typer.Option(help="Chunks sent with --context retrieve")] = 5,
+    chunk_tokens: Annotated[
+        int, typer.Option(help="Chunk size budget (estimated tokens)")
+    ] = DEFAULT_CHUNK_TOKENS,
+    ocr_engine: Annotated[
+        str, typer.Option("--ocr-engine", help="auto | none | rapidocr | tesseract")
+    ] = "auto",
+    provider: ProviderOpt = None,
+    model: ModelOpt = None,
+    fallback: FallbackOpt = None,
+    cassette: CassetteOpt = None,
+    output: Annotated[str, typer.Option("--format", help="text | json")] = "text",
+    include_calls: Annotated[bool, typer.Option(help="Include per-call accounting (json)")] = False,
+    fail_on_review: Annotated[
+        bool, typer.Option(help="Exit with code 3 when an answer needs human review")
+    ] = False,
+) -> None:
+    """Ask a document a question; the answer cites chunks, and every quote is verified."""
+    from docfunnel.ask import AskDocument, AskOptions, ask, bank_questions
+    from docfunnel.parse import ParseOptions, parse_file
+    from docfunnel.parse.ocr import OcrUnavailableError
+    from docfunnel.retrieval.embeddings import MissingEmbeddingDependencyError
+
+    if (question is None) == (bank is None):
+        raise _fail("give a question or --bank, not both")
+    if output not in {"text", "json"}:
+        raise _fail("--format must be text or json")
+    try:
+        options = AskOptions(
+            context=context,  # type: ignore[arg-type]
+            retriever=retriever,  # type: ignore[arg-type]
+            top_k=top_k,
+            chunk_tokens=chunk_tokens,
+        )
+        questions = (
+            [(q.question, q.retrieval_query) for q in bank_questions(bank)]
+            if bank is not None
+            else [(question or "", None)]
+        )
+        document = AskDocument(
+            parse_file(source, ParseOptions(ocr_engine=ocr_engine)), chunk_tokens=chunk_tokens
+        )
+        extractor = build_extractor(_settings(provider, model, fallback, cassette))
+        results = [
+            ask(document, text, extractor, options, retrieval_query=query)
+            for text, query in questions
+        ]
+    except (
+        OSError,
+        UnsupportedDocumentError,
+        OcrUnavailableError,
+        MissingEmbeddingDependencyError,
+        ProviderNotConfiguredError,
+        ValueError,
+    ) as exc:
+        raise _fail(str(exc)) from exc
+    if output == "json":
+        exclude = None if include_calls else {"calls"}
+        dumped = [r.model_dump(mode="json", exclude=exclude) for r in results]
+        typer.echo(json.dumps(dumped if bank else dumped[0], indent=2, ensure_ascii=False))
+    else:
+        typer.echo("\n\n".join(_render_ask_text(r) for r in results))
+    if fail_on_review and any(r.needs_review for r in results):
+        raise typer.Exit(3)
 
 
 OcrEngineOpt = Annotated[

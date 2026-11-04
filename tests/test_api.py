@@ -92,3 +92,60 @@ def test_path_input_disabled_by_default(settings: Settings) -> None:
             assert client.post("/extract", json={"path": "a.txt"}).status_code == 403
     finally:
         app.dependency_overrides.clear()
+
+
+CONTRACT_TEXT = (
+    "SERVICES AGREEMENT\nThis Agreement is made on 01/02/2024 (the Effective Date) between\n"
+    "Acme Ltd, 1 Main St (Provider), and Contoso Ltd (Client).\n\f"
+    "1. Governing Law\nThis Agreement shall be governed by the laws of England and Wales."
+)
+
+
+def test_ask_text_with_citations(client: TestClient) -> None:
+    response = client.post(
+        "/ask", json={"text": CONTRACT_TEXT, "question": "Which law governs the agreement?"}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["answer"] == "England and Wales"
+    assert body["citations_valid"] is True
+    citation = body["citations"][0]
+    assert citation["page"] == 2  # the form feed starts page 2
+    assert citation["chunk_id"].startswith("text:p2:")
+    assert body["context"]["strategy"] == "retrieve"
+    assert body["calls"][0]["purpose"] == "ask"
+
+
+def test_ask_from_allowed_path_full_context(client: TestClient, settings: Settings) -> None:
+    assert settings.input_dir is not None
+    (settings.input_dir / "contract.txt").write_text(CONTRACT_TEXT.replace("\f", ""))
+    response = client.post(
+        "/ask",
+        json={"path": "contract.txt", "question": "Who is the Client?", "context": "full"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["answer"] == "Contoso Ltd"
+
+
+@pytest.mark.parametrize(
+    ("payload", "status"),
+    [
+        ({"question": "q"}, 422),
+        ({"question": "", "text": "x"}, 422),
+        ({"question": "q", "text": "x", "top_k": 0}, 422),
+        ({"question": "q", "text": "x", "context": "everything"}, 422),
+        ({"question": "q", "text": "   "}, 422),
+        ({"question": "q", "path": "../secret.txt"}, 403),
+        ({"question": "q", "path": "missing.pdf"}, 404),
+    ],
+)
+def test_ask_rejects_bad_requests(
+    client: TestClient, payload: dict[str, object], status: int
+) -> None:
+    assert client.post("/ask", json=payload).status_code == status
+
+
+def test_ask_unsupported_file(client: TestClient, settings: Settings) -> None:
+    assert settings.input_dir is not None
+    (settings.input_dir / "contract.docx").write_bytes(b"PK")
+    assert client.post("/ask", json={"question": "q", "path": "contract.docx"}).status_code == 415

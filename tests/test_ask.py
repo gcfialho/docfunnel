@@ -314,3 +314,12 @@ def test_bad_input(contract: AskDocument, extractor: Extractor) -> None:
         AskOptions(context="everything")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="top_k"):
         AskOptions(top_k=0)
+
+
+def test_retrieval_with_no_hits_sends_the_whole_document(
+    contract: AskDocument, extractor: Extractor
+) -> None:
+    result = ask(contract, "Wer zahlt?", extractor, AskOptions(context="retrieve"))
+    assert result.context.strategy == "retrieve"
+    assert result.context.fallback == "no_hits"
+    assert result.context.chunk_ids == [c.id for c in contract.chunks]

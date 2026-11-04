@@ -8,6 +8,10 @@ Context strategies:
 * ``auto``: ``full`` when the whole document fits in ``auto_full_max_tokens``, otherwise
   ``retrieve``. Short documents gain little from retrieval and can only lose evidence.
 
+When retrieval matches no chunk at all (BM25 with no shared term, e.g. an English
+question about a German invoice), the whole document is sent instead and
+``ContextInfo.fallback`` says so: an empty context can only produce "not found".
+
 The LLM call goes through :meth:`docfunnel.extractor.Extractor.run_structured`, so ask
 mode gets the same retries, repair turns, fallback chain and per-call accounting as
 extraction. Every citation is then verified in code (:mod:`docfunnel.ask.citations`).
@@ -17,7 +21,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from docfunnel.ask.citations import verify_citations
 from docfunnel.ask.prompts import ask_output_schema, ask_system_prompt, ask_user_prompt
@@ -90,11 +94,14 @@ class AskDocument:
         strategy = options.context
         if strategy == "auto":
             strategy = "full" if self.tokens <= options.auto_full_max_tokens else "retrieve"
+        fallback: Literal["no_hits"] | None = None
         if strategy == "full":
             chosen = list(self.chunks)
         else:
             hits = self.retriever(options.retriever).search(query, options.top_k)
             chosen = sorted((h.chunk for h in hits), key=lambda c: c.index)
+            if not chosen:
+                chosen, fallback = list(self.chunks), "no_hits"
         info = ContextInfo(
             requested=options.context,
             strategy=strategy,
@@ -106,6 +113,7 @@ class AskDocument:
             document_tokens=self.tokens,
             document_chunks=len(self.chunks),
             retrieval_ms=round((time.perf_counter() - started) * 1000, 3),
+            fallback=fallback,
         )
         return chosen, info
 

@@ -63,6 +63,10 @@ class ContextInfo(BaseModel):
     document_tokens: int = Field(description="Estimated tokens of the whole document")
     document_chunks: int
     retrieval_ms: float
+    fallback: Literal["no_hits"] | None = Field(
+        default=None,
+        description="no_hits: retrieval matched no chunk, so the whole document was sent",
+    )
 
 
 class AskResult(BaseModel):
