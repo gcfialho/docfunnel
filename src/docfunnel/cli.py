@@ -382,7 +382,8 @@ def generate_pdfs(
     n: Annotated[int, typer.Option(help="Number of documents")] = 50,
     seed: Annotated[int, typer.Option(help="Random seed")] = 11,
 ) -> None:
-    """Generate multi-page invoice/contract PDFs (digital, scanned, mixed) with ground truth."""
+    """Generate multi-page invoice/contract PDFs (digital, scanned, mixed) with ground truth
+    (manifest.jsonl) and question/answer pairs with gold evidence (qa.jsonl)."""
     try:
         from docfunnel.synthetic_pdf import write_pdf_dataset
     except ImportError as exc:  # pragma: no cover - only without the extra
@@ -391,6 +392,11 @@ def generate_pdfs(
     pages = sum(len(t.pages) for t in truths)
     scanned = sum(p.scanned for t in truths for p in t.pages)
     typer.echo(f"Wrote {len(truths)} documents ({pages} pages, {scanned} scanned) to {out}")
+    from docfunnel.synthetic_qa import load_qa
+
+    pairs = load_qa(out)
+    answerable = sum(p.answerable for p in pairs)
+    typer.echo(f"Wrote {len(pairs)} questions ({answerable} answerable) to {out / 'qa.jsonl'}")
 
 
 @app.command("eval-parse")
