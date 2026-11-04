@@ -36,6 +36,9 @@ pdf = ["pypdfium2>=5.0"]
 ocr = ["pypdfium2>=5.0", "rapidocr>=3.0", "onnxruntime>=1.20", "pillow>=10.0"]
 tesseract = ["pypdfium2>=5.0", "pytesseract>=0.3.10", "pillow>=10.0"]
 synthetic = ["pypdfium2>=5.0", "reportlab>=4.2", "pillow>=10.0", "numpy>=1.26"]
+# Dense retrieval: static embeddings (model2vec, MIT; numpy only, no torch). The model
+# (minishlab/potion-base-8M, MIT, ~30 MB) is downloaded from the Hugging Face Hub on first use.
+retrieve = ["model2vec>=0.10"]
 cpu = ["docfunnel[pdf,ocr]"]
 
 [project.scripts]
