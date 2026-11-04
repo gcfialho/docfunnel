@@ -55,6 +55,7 @@ from docfunnel.evals.compare import (
 )
 from docfunnel.evals.metrics import percentile, safe_div
 from docfunnel.evals.parse_eval import Hardware, hardware_info, package_versions
+from docfunnel.evals.parse_eval import page_kind as _page_kind
 from docfunnel.evals.report import fmt_pct
 from docfunnel.extractor import Extractor
 from docfunnel.normalize import parse_amount, parse_date
@@ -64,7 +65,7 @@ from docfunnel.parse.pipeline import PagePool, default_workers
 from docfunnel.pricing import PriceTable
 from docfunnel.retrieval.chunking import DEFAULT_CHUNK_TOKENS, Chunk
 from docfunnel.retrieval.embeddings import dense_available, load_embedder
-from docfunnel.synthetic_pdf import DocTruth, load_manifest, manifest_sha256
+from docfunnel.synthetic_pdf import DocTruth, PageTruth, load_manifest, manifest_sha256
 from docfunnel.synthetic_qa import QAPair, load_qa, qa_sha256
 
 TextSource = Literal["reference", "parse"]
@@ -347,7 +348,14 @@ def _slice(scored: Sequence[_Scored]) -> SliceStats:
     )
 
 
-def aggregate(strategy: str, scored: Sequence[_Scored], pages: dict[str, int]) -> StrategyStats:
+def aggregate(
+    strategy: str,
+    scored: Sequence[_Scored],
+    pages: dict[str, int],
+    gold_page_kind: dict[str, str] | None = None,
+) -> StrategyStats:
+    """Totals for one strategy; ``gold_page_kind`` maps a question id to the kind of its
+    gold page (digital, scanned_light, scanned_heavy; unanswerable questions: none)."""
     answerable = [s for s in scored if s.pair.answerable]
     unanswerable = [s for s in scored if not s.pair.answerable]
     citations = [c for s in scored for c in s.result.citations]
@@ -360,11 +368,13 @@ def aggregate(strategy: str, scored: Sequence[_Scored], pages: dict[str, int]) -
     n = len(scored)
     input_tokens = sum(s.result.usage.input_tokens for s in scored)
 
-    slices: dict[str, dict[str, SliceStats]] = {"doc_type": {}, "kind": {}, "pages": {}}
+    kinds = gold_page_kind or {}
+    slices: dict[str, dict[str, SliceStats]] = {}
     for key, pick in (
         ("doc_type", lambda s: s.pair.doc_type),
         ("kind", lambda s: s.pair.kind),
         ("pages", lambda s: str(pages[s.pair.doc_id])),
+        ("gold_page", lambda s: kinds.get(s.pair.id, "none")),
     ):
         groups: dict[str, list[_Scored]] = {}
         for item in scored:
@@ -460,6 +470,10 @@ def headline(full: StrategyStats | None, retrieve: StrategyStats | None) -> Head
 
 
 # ---- running ------------------------------------------------------------------------------
+
+
+def page_kind(page: PageTruth) -> str:
+    return _page_kind(page.scanned, page.noise)
 
 
 @dataclass
@@ -571,6 +585,10 @@ def run_ask_eval(
             )
 
     pages = {t.id: len(t.pages) for t in truths}
+    by_doc = {t.id: t for t in truths}
+    gold_page_kind = {
+        p.id: page_kind(by_doc[p.doc_id].pages[p.page - 1]) for p in pairs if p.page is not None
+    }
     strategies: dict[str, StrategyStats] = {}
     records: list[QuestionRecord] = []
     for strategy in config.strategies:
@@ -598,7 +616,7 @@ def run_ask_eval(
                 scored = list(pool.map(work, pairs))
         else:
             scored = [work(pair) for pair in pairs]
-        strategies[strategy] = aggregate(strategy, scored, pages)
+        strategies[strategy] = aggregate(strategy, scored, pages, gold_page_kind)
         records += [
             QuestionRecord(
                 id=s.pair.id,
@@ -813,6 +831,7 @@ def render_ask_markdown(report: AskEvalReport) -> str:
         ("doc_type", "document type"),
         ("kind", "question kind"),
         ("pages", "pages per document"),
+        ("gold_page", "gold page (none: unanswerable)"),
     ):
         lines += [
             "",

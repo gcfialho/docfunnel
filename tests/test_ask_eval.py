@@ -106,7 +106,7 @@ def test_run_reports_retrieval_answers_and_savings(report: AskEvalReport) -> Non
     assert full.projected_cost_usd is not None
     assert full.projected_cost_usd > 0
     assert full.cost_usd == 0.0  # fake models are priced at $0
-    assert set(full.slices) == {"doc_type", "kind", "pages"}
+    assert set(full.slices) == {"doc_type", "kind", "pages", "gold_page"}
     markdown = render_ask_markdown(report)
     assert "## Full vs retrieve" in markdown
     assert "Fake provider" in markdown
