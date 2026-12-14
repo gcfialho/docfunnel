@@ -18,15 +18,16 @@ from docfunnel.ask import AskOptions, AskResult, ask
 from docfunnel.ask.schema import ContextStrategy
 from docfunnel.ask.service import MAX_QUESTION_CHARS
 from docfunnel.config import Settings
-from docfunnel.extractor import MAX_DOCUMENT_CHARS, Extractor
-from docfunnel.loaders import UnsupportedDocumentError, load_document
+from docfunnel.extract.extractor import MAX_DOCUMENT_CHARS, Extractor
+from docfunnel.extract.schema import ExtractionResult
+from docfunnel.inputs import ModelInput, Route, build_input
+from docfunnel.loaders import UnsupportedDocumentError
 from docfunnel.parse import parse_file, parse_text
 from docfunnel.parse.model import ParsedDocument
 from docfunnel.retrieval.chunking import DEFAULT_CHUNK_TOKENS
 from docfunnel.retrieval.embeddings import MissingEmbeddingDependencyError
 from docfunnel.retrieval.search import RetrieverName
-from docfunnel.schema import ExtractionResult
-from docfunnel.service import InputPathError, get_extractor, get_settings, resolve_input_path
+from docfunnel.service import get_extractor, get_settings
 
 ASK_MAX_TEXT_CHARS = 2_000_000
 
@@ -34,8 +35,10 @@ app = FastAPI(
     title="docfunnel",
     version=__version__,
     description=(
-        "Schema-constrained extraction of receipts and invoices with review routing, and "
-        "questions over a document with retrieved context and verified citations."
+        "Schema-validated LLM extraction of receipts and invoices, with business-rule "
+        "checks and human-review routing, and questions over any document with retrieved "
+        "context and verified citations. Text, PDF and image input go through the CPU "
+        "parse stage first."
     ),
 )
 
@@ -48,6 +51,11 @@ class ExtractRequest(BaseModel):
     )
     path: str | None = Field(
         default=None, description="File (txt/pdf/image) relative to DOCFUNNEL_INPUT_DIR."
+    )
+    route: Route | None = Field(
+        default=None,
+        description="What the model is sent for a file: text, hybrid, hybrid-ocr or native. "
+        "Defaults to DOCFUNNEL_ROUTE (text).",
     )
 
     @model_validator(mode="after")
@@ -87,11 +95,18 @@ class AskRequest(BaseModel):
 
 
 def _resolve_input(path: str, settings: Settings) -> Path:
-    try:
-        return resolve_input_path(path, settings)
-    except InputPathError as exc:
-        code = status.HTTP_403_FORBIDDEN if exc.reason == "forbidden" else 404
-        raise HTTPException(code, str(exc)) from exc
+    if settings.input_dir is None:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "file input is disabled; set DOCFUNNEL_INPUT_DIR to enable it",
+        )
+    root = settings.input_dir.resolve()
+    candidate = (root / path).resolve()
+    if not candidate.is_relative_to(root):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "path must stay inside DOCFUNNEL_INPUT_DIR")
+    if not candidate.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"file not found: {path}")
+    return candidate
 
 
 @app.get("/health")
@@ -107,14 +122,15 @@ def extract(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ExtractionResult:
     if request.path is not None:
+        path = _resolve_input(request.path, settings)
         try:
-            text = load_document(_resolve_input(request.path, settings))
+            model_input = build_input(path, request.route or settings.route)
         except UnsupportedDocumentError as exc:
             raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, str(exc)) from exc
     else:
-        text = request.text or ""
+        model_input = ModelInput(request.text or "")
     try:
-        return extractor.extract(text)
+        return extractor.extract(model_input.text, attachments=model_input.attachments)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

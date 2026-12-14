@@ -12,7 +12,7 @@ When retrieval matches no chunk at all (BM25 with no shared term, e.g. an Englis
 question about a German invoice), the whole document is sent instead and
 ``ContextInfo.fallback`` says so: an empty context can only produce "not found".
 
-The LLM call goes through :meth:`docfunnel.extractor.Extractor.run_structured`, so ask
+The LLM call goes through :meth:`docfunnel.extract.extractor.Extractor.run_structured`, so ask
 mode gets the same retries, repair turns, fallback chain and per-call accounting as
 extraction. Every citation is then verified in code (:mod:`docfunnel.ask.citations`).
 """
@@ -33,7 +33,7 @@ from docfunnel.retrieval.embeddings import DEFAULT_EMBEDDING_MODEL, Embedder
 from docfunnel.retrieval.search import Retriever, RetrieverName, build_retriever
 
 if TYPE_CHECKING:
-    from docfunnel.extractor import Extractor
+    from docfunnel.extract.extractor import Extractor
 
 CONTEXT_STRATEGIES: tuple[ContextStrategy, ...] = ("full", "retrieve", "auto")
 MAX_QUESTION_CHARS = 2_000

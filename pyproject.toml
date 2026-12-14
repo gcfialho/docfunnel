@@ -1,7 +1,7 @@
 [project]
 name = "docfunnel"
 version = "0.1.0"
-description = "CPU-first document pipeline: per-page PDF parsing and OCR routing, layout-aware retrieval, then schema-validated LLM extraction and question answering with verified citations, with stage-level evals."
+description = "Proof of concept: does parsing PDFs on the CPU (text layer, OCR per page) before an LLM extracts their data, or answers questions about them with verified citations, pay off? Pipeline, evals and results against real models."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -9,11 +9,18 @@ authors = [{ name = "Guilherme Fialho", email = "guilhermec.fialho@gmail.com" }]
 requires-python = ">=3.12"
 keywords = ["llm", "document-ai", "ocr", "pdf", "rag", "retrieval", "citations", "evals", "pydantic", "structured-output", "invoices"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Framework :: FastAPI",
+    "Framework :: Pydantic :: 2",
     "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -45,7 +52,11 @@ cpu = ["docfunnel[pdf,ocr]"]
 docfunnel = "docfunnel.cli:app"
 
 [project.urls]
+Homepage = "https://github.com/gcfialho/docfunnel"
+Documentation = "https://github.com/gcfialho/docfunnel/tree/main/docs"
 Repository = "https://github.com/gcfialho/docfunnel"
+Issues = "https://github.com/gcfialho/docfunnel/issues"
+Changelog = "https://github.com/gcfialho/docfunnel/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
@@ -82,6 +93,7 @@ known-local-folder = ["helpers"]
 python_version = "3.12"
 strict = true
 files = ["src", "tests"]
+mypy_path = "tests"  # tests/helpers.py, imported from the test subfolders
 
 [[tool.mypy.overrides]]
 # Optional extras that ship neither inline types nor a py.typed marker, and have no stubs.
@@ -90,5 +102,6 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]  # tests/helpers.py, imported from the test subfolders
 addopts = "-ra --strict-markers"
 markers = ["integration: end-to-end tests through the fake provider"]

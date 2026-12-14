@@ -21,7 +21,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from docfunnel.ask.schema import AskAnswer
-from docfunnel.prompts import DOCUMENT_CLOSE, DOCUMENT_OPEN, strict_schema
+from docfunnel.extract.prompts import DOCUMENT_CLOSE, DOCUMENT_OPEN, strict_schema
 
 if TYPE_CHECKING:
     from docfunnel.retrieval.chunking import Chunk

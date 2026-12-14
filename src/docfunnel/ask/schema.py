@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from docfunnel.schema import CallRecord, UsageSummary
+from docfunnel.extract.schema import CallRecord, UsageSummary
 
 ContextStrategy = Literal["full", "retrieve", "auto"]
 MatchKind = Literal["exact", "normalized", "fuzzy", "none"]

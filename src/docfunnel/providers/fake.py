@@ -32,18 +32,19 @@ import json
 import re
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from docfunnel.ask.prompts import Excerpt, parse_ask_prompt
-from docfunnel.normalize import parse_amount, parse_date
-from docfunnel.prompts import DOCUMENT_CLOSE, DOCUMENT_OPEN, REPAIR_MARKER
+from docfunnel.extract.normalize import parse_amount, parse_date
+from docfunnel.extract.prompts import DOCUMENT_CLOSE, DOCUMENT_OPEN, REPAIR_MARKER
 from docfunnel.providers.base import (
     CompletionRequest,
     CompletionResponse,
     ProviderError,
     estimate_tokens,
 )
-from docfunnel.providers.fake_ask import answer_question
+
+if TYPE_CHECKING:
+    from docfunnel.ask.prompts import Excerpt
 
 
 @dataclass(frozen=True)
@@ -306,6 +307,9 @@ class FakeProvider:
         return int(digest[:8], 16) / 0xFFFFFFFF
 
     def complete(self, request: CompletionRequest) -> CompletionResponse:
+        # Imported here: ask mode imports the extractor, which imports the providers.
+        from docfunnel.ask.prompts import parse_ask_prompt
+
         users = [m.content for m in request.messages if m.role == "user"]
         parsed = parse_ask_prompt(users[0]) if users else None
         if parsed is not None:
@@ -351,6 +355,8 @@ class FakeProvider:
         )
 
     def _ask(self, model: str, question: str, excerpts: list[Excerpt], *, is_repair: bool) -> str:
+        from docfunnel.providers.fake_ask import answer_question
+
         profile = self._profiles.get(model, FaultProfile(fenced_output=0.0))
 
         # Key faults on the question and the document (the chunk-id prefix), not on the
