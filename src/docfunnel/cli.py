@@ -1,4 +1,4 @@
-"""``docfunnel`` command line: parse, extract, evaluate, generate datasets, serve.
+"""``docfunnel`` command line: parse, extract, ask, evaluate, generate datasets, serve.
 
 Commands are grouped in the help output the same way the package is laid out:
 pipeline stages first, then their evaluations and regression gates, then the
@@ -7,6 +7,7 @@ dataset generators and the servers.
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from dataclasses import replace
@@ -15,6 +16,7 @@ from typing import Annotated
 
 import typer
 
+from docfunnel.ask.schema import AskResult
 from docfunnel.config import Settings, build_extractor, parse_target
 from docfunnel.datasets.pdfs import DEFAULT_PDF_DIR, MANIFEST_NAME
 from docfunnel.evals.extract.compare import Thresholds, compare_reports, render_comparison
@@ -27,11 +29,13 @@ from docfunnel.library import extract_document
 from docfunnel.loaders import UnsupportedDocumentError
 from docfunnel.providers.base import ProviderNotConfiguredError
 from docfunnel.providers.replay import RecordingProvider
+from docfunnel.retrieval.chunking import DEFAULT_CHUNK_TOKENS
 
 app = typer.Typer(
     help=(
         "CPU-first document pipeline: parse PDFs and scans page by page (OCR only where "
-        "needed), extract validated JSON with an LLM, and evaluate every stage."
+        "needed), extract validated JSON or answer questions with an LLM, and evaluate "
+        "every stage."
     ),
     no_args_is_help=True,
     add_completion=False,
@@ -373,6 +377,116 @@ def compare(
         raise typer.Exit(1)
 
 
+def _render_ask_text(result: AskResult) -> str:
+    context = result.context
+    if context.strategy == "retrieve":
+        saved = (
+            1 - context.context_tokens / context.document_tokens if context.document_tokens else 0
+        )
+        how = (
+            f"retrieve ({context.retriever}, top {context.top_k}): {len(context.chunk_ids)} of "
+            f"{context.document_chunks} chunks, ~{context.context_tokens:,} of "
+            f"~{context.document_tokens:,} tokens ({saved:.0%} less)"
+        )
+        if context.fallback == "no_hits":
+            how += "; nothing matched, so the whole document was sent"
+    else:
+        how = f"full: {context.document_chunks} chunks, ~{context.document_tokens:,} tokens"
+    lines = [f"Q: {result.question}", f"A: {result.answer if result.found else '(not found)'}"]
+    for c in result.citations:
+        where = f"p{c.page} {c.char_span}" if c.valid else str(c.problem)
+        mark = c.match if c.valid else "INVALID"
+        lines.append(f"   [{mark}] {c.chunk_id} {where}: {c.quote!r}")
+    if result.needs_review:
+        lines.append(f"   review: {', '.join(result.review_reasons)}")
+    usage = result.usage
+    cost = "unknown" if usage.cost_usd is None else f"${usage.cost_usd:.6f}"
+    lines.append(
+        f"   context {how}; {usage.calls} call(s), {usage.input_tokens:,} in / "
+        f"{usage.output_tokens:,} out tokens, {cost}, {usage.latency_ms:.0f} ms"
+    )
+    return "\n".join(lines)
+
+
+@app.command("ask", rich_help_panel=PIPELINE)
+def ask_command(
+    source: Annotated[str, typer.Argument(help="File path or http(s) URL (pdf/image/txt)")],
+    question: Annotated[str | None, typer.Argument(help="The question (omit with --bank)")] = None,
+    bank: Annotated[
+        str | None,
+        typer.Option(help="Ask every question of a document type's bank: invoice | contract"),
+    ] = None,
+    context: Annotated[str, typer.Option(help="full | retrieve | auto")] = "retrieve",
+    retriever: Annotated[str, typer.Option(help="bm25 | dense | hybrid")] = "bm25",
+    top_k: Annotated[int, typer.Option(help="Chunks sent with --context retrieve")] = 5,
+    chunk_tokens: Annotated[
+        int, typer.Option(help="Chunk size budget (estimated tokens)")
+    ] = DEFAULT_CHUNK_TOKENS,
+    ocr_engine: OcrEngineOpt = "auto",
+    provider: ProviderOpt = None,
+    model: ModelOpt = None,
+    fallback: FallbackOpt = None,
+    cassette: CassetteOpt = None,
+    output: Annotated[str, typer.Option("--format", help="text | json")] = "text",
+    include_calls: Annotated[bool, typer.Option(help="Include per-call accounting (json)")] = False,
+    fail_on_review: Annotated[
+        bool, typer.Option(help="Exit with code 3 when an answer needs human review")
+    ] = False,
+) -> None:
+    """Ask a document a question; the answer cites chunks, and every quote is verified."""
+    from docfunnel.ask import AskDocument, AskOptions, ask, bank_questions
+    from docfunnel.library import parse_document
+    from docfunnel.parse import ParseOptions
+    from docfunnel.parse.ocr import OcrUnavailableError
+    from docfunnel.retrieval.embeddings import MissingEmbeddingDependencyError
+
+    if (question is None) == (bank is None):
+        raise _fail("give a question or --bank, not both")
+    if output not in {"text", "json"}:
+        raise _fail("--format must be text or json")
+    try:
+        options = AskOptions(
+            context=context,  # type: ignore[arg-type]
+            retriever=retriever,  # type: ignore[arg-type]
+            top_k=top_k,
+            chunk_tokens=chunk_tokens,
+        )
+        questions = (
+            [(q.question, q.retrieval_query) for q in bank_questions(bank)]
+            if bank is not None
+            else [(question or "", None)]
+        )
+        settings = _settings(provider, model, fallback, cassette)
+        parsed = parse_document(
+            source,
+            options=ParseOptions(ocr_engine=ocr_engine),
+            fetch=settings.fetch_policy(confine_to_input_dir=False),
+        )
+        document = AskDocument(parsed, chunk_tokens=chunk_tokens)
+        extractor = build_extractor(settings)
+        results = [
+            ask(document, text, extractor, options, retrieval_query=query)
+            for text, query in questions
+        ]
+    except (
+        OSError,
+        UnsupportedDocumentError,
+        OcrUnavailableError,
+        MissingEmbeddingDependencyError,
+        ProviderNotConfiguredError,
+        ValueError,
+    ) as exc:
+        raise _fail(str(exc)) from exc
+    if output == "json":
+        exclude = None if include_calls else {"calls"}
+        dumped = [r.model_dump(mode="json", exclude=exclude) for r in results]
+        typer.echo(json.dumps(dumped if bank else dumped[0], indent=2, ensure_ascii=False))
+    else:
+        typer.echo("\n\n".join(_render_ask_text(r) for r in results))
+    if fail_on_review and any(r.needs_review for r in results):
+        raise typer.Exit(3)
+
+
 @app.command("generate-dataset", rich_help_panel=DATASETS)
 def generate_dataset(
     out: Annotated[Path, typer.Option(help="Output JSONL path")] = DEFAULT_DATASET,
@@ -394,7 +508,8 @@ def generate_pdfs(
     n: Annotated[int, typer.Option(help="Number of documents")] = 50,
     seed: Annotated[int, typer.Option(help="Random seed")] = 11,
 ) -> None:
-    """Generate multi-page invoice/contract PDFs (digital, scanned, mixed) with ground truth."""
+    """Generate multi-page invoice/contract PDFs (digital, scanned, mixed) with ground truth
+    (manifest.jsonl) and question/answer pairs with gold evidence (qa.jsonl)."""
     from docfunnel.datasets.pdfs import write_pdf_dataset
 
     try:
@@ -406,6 +521,11 @@ def generate_pdfs(
     pages = sum(len(t.pages) for t in truths)
     scanned = sum(p.scanned for t in truths for p in t.pages)
     typer.echo(f"Wrote {len(truths)} documents ({pages} pages, {scanned} scanned) to {out}")
+    from docfunnel.datasets.qa import load_qa
+
+    pairs = load_qa(out)
+    answerable = sum(p.answerable for p in pairs)
+    typer.echo(f"Wrote {len(pairs)} questions ({answerable} answerable) to {out / 'qa.jsonl'}")
 
 
 @app.command("generate-e2e", rich_help_panel=DATASETS)
@@ -524,6 +644,140 @@ def e2e_summary(
     except (OSError, ValueError) as exc:
         raise _fail(str(exc)) from exc
     typer.echo(f"Wrote {index} and {svg}")
+
+
+@app.command("eval-ask", rich_help_panel=EVALUATE)
+def eval_ask(
+    data: Annotated[Path, typer.Option(help="Directory from generate-pdfs")] = Path(
+        "data/synthetic/pdf"
+    ),
+    out: Annotated[Path, typer.Option(help="Output directory for report.json/report.md")] = Path(
+        "reports/ask-latest"
+    ),
+    text_source: Annotated[
+        str,
+        typer.Option(help="reference (page reference text) | parse (parse stage on the PDFs)"),
+    ] = "reference",
+    ocr_engine: Annotated[
+        str, typer.Option("--ocr-engine", help="With --text-source parse")
+    ] = "auto",
+    parse_workers: Annotated[
+        int | None, typer.Option(help="Parse worker processes (default: CPUs)")
+    ] = None,
+    retriever: Annotated[str, typer.Option(help="Retriever for the retrieve strategy")] = "bm25",
+    query: Annotated[
+        str, typer.Option(help="Search with the bank's retrieval query or the raw question")
+    ] = "bank",
+    top_k: Annotated[int, typer.Option(help="Chunks sent with retrieve")] = 5,
+    chunk_tokens: Annotated[int, typer.Option(help="Chunk size budget")] = DEFAULT_CHUNK_TOKENS,
+    strategy: Annotated[
+        list[str] | None, typer.Option("--strategy", help="full | retrieve (repeatable)")
+    ] = None,
+    price_as: Annotated[
+        str | None,
+        typer.Option(help="Also price the tokens at this model's list price ('' disables)"),
+    ] = "claude-haiku-5-5",
+    provider: ProviderOpt = None,
+    model: ModelOpt = None,
+    fallback: FallbackOpt = None,
+    cassette: CassetteOpt = None,
+    record: Annotated[
+        Path | None, typer.Option(help="Record every response of the primary model")
+    ] = None,
+    limit: Annotated[int | None, typer.Option(help="Only the first N documents")] = None,
+    workers: Annotated[int, typer.Option(help="Concurrent questions")] = 1,
+    run_name: Annotated[str | None, typer.Option(help="Name shown in reports")] = None,
+) -> None:
+    """Evaluate ask mode: retrieval recall@k, answers, citations, tokens; full vs retrieve."""
+    from docfunnel.evals.ask.runner import (
+        AskEvalConfig,
+        run_ask_eval,
+        summary_rows,
+        write_ask_report,
+    )
+
+    if not (data / "manifest.jsonl").is_file():
+        raise _fail(f"{data}/manifest.jsonl not found; run 'docfunnel generate-pdfs' first")
+    if text_source not in {"reference", "parse"}:
+        raise _fail("--text-source must be reference or parse")
+    if query not in {"bank", "question"}:
+        raise _fail("--query must be bank or question")
+    strategies = strategy or ["full", "retrieve"]
+    if not set(strategies) <= {"full", "retrieve"}:
+        raise _fail("--strategy must be full or retrieve")
+    try:
+        settings = _settings(provider, model, fallback, cassette)
+        extractor = build_extractor(settings)
+    except (ProviderNotConfiguredError, ValueError) as exc:
+        raise _fail(str(exc)) from exc
+    if record is not None:
+        primary = extractor.targets[0]
+        extractor.targets[0] = ModelTarget(
+            RecordingProvider(primary.provider, record), primary.model
+        )
+    config = AskEvalConfig(
+        dataset=data,
+        text_source=text_source,  # type: ignore[arg-type]
+        ocr_engine=ocr_engine,
+        parse_workers=parse_workers,
+        retriever=retriever,
+        query=query,  # type: ignore[arg-type]
+        top_k=top_k,
+        chunk_tokens=chunk_tokens,
+        strategies=strategies,
+        price_as=price_as or None,
+        run_name=run_name,
+        limit=limit,
+        workers=workers,
+    )
+    provider_name, model_name = settings.primary
+    try:
+        report = run_ask_eval(config, extractor, provider=provider_name, model=model_name)
+    except (ImportError, ValueError, RuntimeError) as exc:
+        raise _fail(str(exc)) from exc
+    _print_summary(summary_rows(report), write_ask_report(report, out))
+
+
+@app.command("compare-ask", rich_help_panel=EVALUATE)
+def compare_ask(
+    baseline: Annotated[Path, typer.Argument(help="Baseline ask report.json")],
+    candidate: Annotated[Path, typer.Argument(help="Candidate ask report.json")],
+    max_recall_drop: float = 0.02,
+    max_accuracy_drop: float = 0.01,
+    max_citation_validity_drop: float = 0.01,
+    max_grounded_drop: float = 0.01,
+    max_hallucination_increase: float = 0.01,
+    max_token_increase: Annotated[
+        float, typer.Option(help="Relative, input tokens per question")
+    ] = 0.10,
+    max_savings_drop: float = 0.02,
+    out: Annotated[Path | None, typer.Option(help="Also write the comparison as Markdown")] = None,
+) -> None:
+    """Compare two ask eval runs; exit 1 on a regression (or different questions)."""
+    from docfunnel.evals.ask.runner import (
+        AskThresholds,
+        compare_ask_reports,
+        load_ask_report,
+        render_ask_comparison,
+    )
+
+    try:
+        base, cand = load_ask_report(baseline), load_ask_report(candidate)
+    except (OSError, ValueError) as exc:
+        raise _fail(str(exc)) from exc
+    thresholds = AskThresholds(
+        max_recall_drop=max_recall_drop,
+        max_accuracy_drop=max_accuracy_drop,
+        max_citation_validity_drop=max_citation_validity_drop,
+        max_grounded_drop=max_grounded_drop,
+        max_hallucination_increase=max_hallucination_increase,
+        max_token_increase=max_token_increase,
+        max_savings_drop=max_savings_drop,
+    )
+    comparison = compare_ask_reports(base, cand, thresholds)
+    _emit_markdown(render_ask_comparison(comparison, base, cand), out)
+    if not comparison.passed:
+        raise typer.Exit(1)
 
 
 @app.command(rich_help_panel=SERVE)

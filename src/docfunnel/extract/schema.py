@@ -162,7 +162,7 @@ class ValidationIssue(BaseModel):
     fields: list[str] = Field(default_factory=list)
 
 
-CallPurpose = Literal["extract", "repair"]
+CallPurpose = Literal["extract", "ask", "repair"]
 CallStatus = Literal["ok", "invalid_json", "schema_error", "provider_error"]
 
 

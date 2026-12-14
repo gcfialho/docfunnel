@@ -74,8 +74,14 @@ def _centre(row: list[Block]) -> float | None:
     return sum((box[1] + box[3]) / 2 for box in boxes) / len(boxes)
 
 
-def paragraphs(page: Page) -> list[list[str]]:
-    """Group a page's blocks into paragraphs of lines, in reading order."""
+def block_groups(page: Page) -> list[list[list[Block]]]:
+    """Group a page's blocks into paragraphs of visual rows, in reading order.
+
+    Each paragraph is a list of rows and each row a list of blocks (a text-layer row
+    can be several runs). :func:`paragraphs` renders these as text; the chunker in
+    :mod:`docfunnel.retrieval.chunking` uses the blocks themselves, so chunks keep block ids
+    and character spans.
+    """
     rows = _rows([b for b in page.blocks if b.text.strip()])
     if not rows:
         return []
@@ -83,11 +89,10 @@ def paragraphs(page: Page) -> list[list[str]]:
     steps = [b - a for a, b in pairwise(centres) if a is not None and b is not None and b > a]
     pitch = median(steps) if steps else None
 
-    groups: list[list[str]] = []
+    groups: list[list[list[Block]]] = []
     for index, row in enumerate(rows):
-        line = " ".join(block.text.strip() for block in row)
         if index == 0:
-            groups.append([line])
+            groups.append([row])
             continue
         before, here = centres[index - 1], centres[index]
         if pitch is not None and before is not None and here is not None:
@@ -97,10 +102,20 @@ def paragraphs(page: Page) -> list[list[str]]:
             gap = page.text[rows[index - 1][-1].char_span[1] : row[0].char_span[0]]
             new_paragraph = gap.count("\n") >= 2
         if new_paragraph:
-            groups.append([line])
+            groups.append([row])
         else:
-            groups[-1].append(line)
+            groups[-1].append(row)
     return groups
+
+
+def row_text(row: list[Block]) -> str:
+    """One visual row as a line of text (runs joined with a space)."""
+    return " ".join(block.text.strip() for block in row)
+
+
+def paragraphs(page: Page) -> list[list[str]]:
+    """Group a page's blocks into paragraphs of lines, in reading order."""
+    return [[row_text(row) for row in group] for group in block_groups(page)]
 
 
 def _page_note(page: Page) -> str | None:

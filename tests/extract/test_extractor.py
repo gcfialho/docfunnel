@@ -168,6 +168,27 @@ def test_rejects_empty_or_oversized_input(make_extractor: MakeExtractor, text: s
         extractor.extract(text)
 
 
+def test_run_structured_validates_any_model_and_repairs(make_extractor: MakeExtractor) -> None:
+    from pydantic import BaseModel
+
+    from docfunnel.providers.base import Message
+
+    class Answer(BaseModel):
+        answer: str
+
+    provider = ScriptedProvider(['{"answer": 1, "extra": [', '{"answer": "42"}'])
+    extractor, _ = make_extractor((provider, "test-model"))
+    outcome = extractor.run_structured(
+        [Message("system", "s"), Message("user", "q")], Answer, purpose="ask"
+    )
+    assert outcome.output == Answer(answer="42")
+    assert [c.purpose for c in outcome.calls] == ["ask", "repair"]
+    assert [c.status for c in outcome.calls] == ["invalid_json", "ok"]
+    assert not outcome.first_attempt_valid
+    assert outcome.usage.calls == 2
+    assert len(provider.requests[1].messages) == 4  # system, user, bad answer, repair prompt
+
+
 def test_compact_output_is_expanded_before_validation(prices: PriceTable) -> None:
     item = {"d": "Tea", "q": 3, "u": 2.75, "t": 8.25}
     compact = json.dumps({"total": 8.25, "currency": "USD", "line_items": [item]})

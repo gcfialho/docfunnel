@@ -42,6 +42,7 @@ Every run is in [`reports/e2e/`](reports/e2e/README.md), with intervals and pair
   - The Python API, CLI, HTTP API and MCP server all take it.
 - **Pages kept apart.** The unit of work is a page in a process pool. A failure on one page is recorded on that page. Every block keeps its page, character span, bounding box and source.
 - **Schema-validated extraction.** Bad model output is repaired or retried, never raised. A fallback model can take over. Business rules (totals, dates, missing items, confidence) send a document to review with machine-readable reasons.
+- **Questions over any document, with citations checked in code.** `docfunnel ask`, `POST /ask` and the MCP tool `ask_document` answer from layout-aware chunks (they never cross a page or split a table row) retrieved with BM25, model2vec embeddings or both. Each quote is checked against the chunk it cites and mapped to a page and character span; an answer without valid evidence goes to review. Measured so far with the `fake` provider only. [Details →](docs/ask.md)
 - **Providers.** OpenAI, Anthropic, Gemini and local models on Ollama, through a per-model capability table. An offline `fake` provider and record/replay cassettes let tests and CI run without keys.
 - **Evaluations, and the limits of each.**
   - **Parse stage:** CER, field recall and routing accuracy on synthetic PDFs.
@@ -102,8 +103,12 @@ uv run docfunnel parse examples/invoice_mixed_scan.pdf --format markdown
 uv run docfunnel extract examples/receipt_us.txt                            # validated JSON + accounting
 uv run docfunnel extract examples/receipt_misprinted.txt --fail-on-review   # exit code 3
 
+uv run docfunnel ask examples/invoice_multipage.pdf "What is the total amount due?"
+uv run docfunnel ask examples/invoice_multipage.pdf --bank invoice        # the invoice question bank
+
 make gate          # LLM-step eval + regression check against the committed baseline
 make gate-parse    # generate the PDF set, run the parse eval, check against the baseline
+uv run docfunnel eval-ask   # ask eval on the same PDFs: recall@k, answers, citations, tokens
 ```
 
 With a real model (keys from the environment, see [`.env.example`](.env.example)):
@@ -143,7 +148,7 @@ print(result.document.total, result.needs_review)
 
 ### From an agent
 
-`docfunnel mcp` is an MCP server with two tools that take a local path or an http(s) URL: `parse_document` (Markdown per page, no LLM call) and `extract_document` (receipt and invoice fields). Downloads are size-capped and private addresses are blocked.
+`docfunnel mcp` is an MCP server with three tools that take a local path or an http(s) URL: `parse_document` (Markdown per page, no LLM call), `extract_document` (receipt and invoice fields) and `ask_document` (an answer with verified citations). Downloads are size-capped and private addresses are blocked.
 
 ```bash
 claude mcp add --transport stdio docfunnel \
@@ -229,9 +234,11 @@ The detailed diagram, the package map and the reasoning behind each design choic
 src/docfunnel/
 ├── parse/        # stage 1: PDF/image -> pages and blocks, per-page OCR routing, page pool
 ├── extract/      # stage 2: schema, normalization, business rules, prompts, extractor, pricing
+├── retrieval/    # layout-aware chunks; BM25, model2vec and hybrid (RRF) retrieval
+├── ask/          # questions with full or retrieved context; citations verified in code
 ├── providers/    # OpenAI, Anthropic, Gemini, Ollama, fake, replay; per-model capability table
-├── evals/        # parse-stage, LLM-step and end-to-end evals, regression-gate primitives
-├── datasets/     # seeded synthetic receipts (text) and invoices/contracts (PDF)
+├── evals/        # parse-stage, LLM-step, ask and end-to-end evals, regression-gate primitives
+├── datasets/     # seeded synthetic receipts (text), invoices/contracts (PDF) and Q&A pairs
 ├── library.py  # parse_document / extract_document: path, URL or bytes in
 ├── inputs.py   # routes: what the model is sent (text, file, page images)
 ├── sources.py  # local paths, safe downloads, file-type detection
@@ -253,6 +260,7 @@ examples/         # sample documents, and invoice_inbox.py: a folder to CSV plus
 | [Agents](docs/agents.md) | MCP tools and setup for Claude Code, the Claude Agent SDK, OpenAI Agents SDK, Gemini CLI, LiteLLM |
 | [Providers](docs/providers.md) | Default models, what each adapter sends, pricing, adding a provider |
 | [Evaluation: parse stage](docs/evaluation/parse-stage.md) | Dataset, metrics, results across engines and platforms, the gate |
+| [Ask the document](docs/ask.md) | Chunking, retrieval, citation checks, the question bank, the ask eval (fake provider only) |
 | [Evaluation: LLM step](docs/evaluation/llm-step.md) | The harness's failure handling, measured with the offline `fake` provider (not a model) |
 | [Proof-of-concept report](docs/evaluation/real-models.md) | Hypotheses, method, results with intervals and paired tests, verdicts, limits, how to reproduce |
 | [Lab notebook](docs/evaluation/findings.md) | Every real-model run in order: what it showed, what it cost, what changed in the code |

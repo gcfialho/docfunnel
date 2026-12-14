@@ -117,3 +117,61 @@ def test_parse_command(tmp_path: Path) -> None:
     assert "\n\n## Page 2\n\nsecond page, also with enough text" in as_markdown.output
     bad = runner.invoke(app, ["parse", str(pdf), "--format", "xml"])
     assert bad.exit_code == 2
+
+
+CONTRACT = (
+    "1. Term\nThis Agreement shall remain in force for 24 months.\n"
+    "2. Fees and Payment\nClient shall pay Provider a monthly fee of $2,000.00, invoiced monthly.\n"
+    "3. Governing Law\nThis Agreement is governed by the laws of the State of Texas."
+)
+
+
+def test_ask_command_text_and_json(tmp_path: Path) -> None:
+    source = tmp_path / "contract.txt"
+    source.write_text(CONTRACT)
+    result = runner.invoke(app, ["ask", str(source), "What is the monthly fee?", "-m", "fake-pro"])
+    assert result.exit_code == 0, result.output
+    assert "A: $2,000.00" in result.output
+    assert "[exact] contract:p1:" in result.output
+    assert "retrieve (bm25, top 5)" in result.output
+    result = runner.invoke(
+        app,
+        ["ask", str(source), "How long is the term?", "--format", "json", "--context", "full"],
+    )
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.output)
+    assert body["answer"] == "24 months"
+    assert body["context"]["strategy"] == "full"
+    assert "calls" not in body
+
+
+def test_ask_command_bank_and_errors(tmp_path: Path) -> None:
+    source = tmp_path / "contract.txt"
+    source.write_text(CONTRACT)
+    result = runner.invoke(
+        app, ["ask", str(source), "--bank", "contract", "--format", "json", "-m", "fake-pro"]
+    )
+    assert result.exit_code == 0, result.output
+    answers = {r["question"]: r["answer"] for r in json.loads(result.output)}
+    assert answers["Which law governs the agreement?"] == "the State of Texas"
+    assert answers["Who is the Provider under the agreement?"] is None
+    assert runner.invoke(app, ["ask", str(source)]).exit_code == 2
+    assert runner.invoke(app, ["ask", str(source), "q", "--bank", "contract"]).exit_code == 2
+    assert runner.invoke(app, ["ask", str(source), "q", "--context", "all"]).exit_code == 2
+    assert runner.invoke(app, ["ask", str(source), "--bank", "letter"]).exit_code == 2
+    assert runner.invoke(app, ["ask", str(tmp_path / "missing.txt"), "q"]).exit_code == 2
+
+
+def test_ask_command_fail_on_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from docfunnel.providers import fake
+
+    source = tmp_path / "contract.txt"
+    source.write_text(CONTRACT)
+    always_bad = {"fake-mini": fake.FaultProfile(bad_citation=1.0, fenced_output=0.0)}
+    monkeypatch.setattr(fake, "FAULT_PROFILES", always_bad)
+    result = runner.invoke(
+        app, ["ask", str(source), "Which law governs the agreement?", "--fail-on-review"]
+    )
+    assert result.exit_code == 3, result.output
+    assert "INVALID" in result.output
+    assert "review: invalid_citation" in result.output

@@ -7,7 +7,7 @@ import re
 from functools import cache
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from docfunnel.extract.schema import CONFIDENCE_FIELDS, ReceiptExtraction
 
@@ -119,6 +119,12 @@ def _strict(node: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]:
         out["required"] = list(out.get("properties", {}))
         out["additionalProperties"] = False
     return out
+
+
+def strict_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """A pydantic model's JSON Schema in the strict subset all three providers enforce."""
+    source = model.model_json_schema(mode="serialization")
+    return _strict(source, source.get("$defs", {}))
 
 
 @cache

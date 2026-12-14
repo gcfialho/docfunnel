@@ -23,6 +23,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **Ask mode:** `docfunnel ask`, `POST /ask` and the MCP tool `ask_document` answer a question about any document with full or retrieved context. Citations (chunk id and verbatim quote) are checked in code and mapped to a page and character span; answers without valid evidence get `needs_review`. A question bank per document type (`--bank invoice|contract`) carries retrieval queries with the field labels in every locale.
+- **Retrieval** (`docfunnel.retrieval`): layout-aware, page-bounded chunks that keep sections and table rows together; BM25, model2vec dense retrieval (optional `retrieve` extra) and reciprocal rank fusion.
+- **Ask eval:** `generate-pdfs` also writes `qa.jsonl` (587 questions with gold page, quote and span, in `docfunnel.datasets.qa`); `eval-ask` and `compare-ask` report recall@k, answer accuracy, citation validity, hallucination and tokens for `full` against `retrieve`, with a CI baseline. Results so far are from the `fake` provider only. See `docs/ask.md`.
+- `Extractor.run_structured` runs the retry, repair and fallback loop for any pydantic output model; extraction and ask mode share it.
 - **Python API:** `docfunnel.parse_document` and `docfunnel.extract_document` (plus async variants) take a local path, an http(s) URL or bytes.
 - **Safe downloads** (`docfunnel.sources`): http(s) only, size cap, timeout, every host and redirect checked against private addresses, optional host allowlist and local directory confinement; the file type comes from the path, the `Content-Type` or the first bytes.
 - **MCP:** a `parse_document` tool (Markdown per page, page selection, size cap), and `extract_document` now takes a `source`. Configured with `DOCFUNNEL_INPUT_DIR`, `DOCFUNNEL_ALLOW_URLS`, `DOCFUNNEL_ALLOW_PRIVATE_URLS` and `DOCFUNNEL_MAX_DOWNLOAD_MB`.

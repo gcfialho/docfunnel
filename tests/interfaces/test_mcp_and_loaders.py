@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from docfunnel import mcp_server
-from docfunnel.config import Settings
+from docfunnel.config import Settings, build_extractor
 from docfunnel.loaders import UnsupportedDocumentError, load_document, register_loader
 from docfunnel.sources import SourceError
 
@@ -68,6 +68,50 @@ def test_tools_respect_the_input_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         mcp_server.parse_document(str(EXAMPLES / "invoice_multipage.pdf"))
 
 
+CONTRACT = (
+    "1. Term\nThis Agreement shall remain in force for 24 months.\n"
+    "2. Governing Law\nThis Agreement is governed by the laws of the State of Texas."
+)
+
+
+@pytest.fixture
+def ask_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Settings:
+    (tmp_path / "c.txt").write_text(CONTRACT)
+    settings = Settings(provider="fake", model="fake-pro", input_dir=tmp_path)
+    monkeypatch.setattr(mcp_server, "get_settings", lambda: settings)
+    monkeypatch.setattr(mcp_server, "get_extractor", lambda: build_extractor(settings))
+    return settings
+
+
+def test_ask_document_tool_answers_with_verified_citations(ask_settings: Settings) -> None:
+    result = mcp_server.ask_document("How long is the term of the agreement?", text=CONTRACT)
+    assert result["answer"] == "24 months"
+    assert result["citations"][0]["valid"] is True
+    assert "calls" not in result
+    with pytest.raises(ValueError, match="exactly one"):
+        mcp_server.ask_document("q")
+
+
+def test_ask_document_tool_reads_a_source_inside_the_input_dir(ask_settings: Settings) -> None:
+    result = mcp_server.ask_document("Which law governs the agreement?", source="c.txt")
+    assert result["answer"] == "the State of Texas"
+    with pytest.raises(SourceError, match="must stay inside"):
+        mcp_server.ask_document("q", source=str(EXAMPLES / "receipt_us.txt"))
+
+
+def test_mcp_ask_tool_roundtrip(ask_settings: Settings) -> None:
+    pytest.importorskip("mcp")
+    from mcp.types import CallToolResult, TextContent
+
+    server = mcp_server.build_server()
+    arguments = {"question": "Which law governs the agreement?", "text": CONTRACT}
+    result = asyncio.run(server.call_tool("ask_document", arguments))
+    assert isinstance(result, CallToolResult)
+    content = result.content[0]
+    assert isinstance(content, TextContent)
+    assert json.loads(content.text)["answer"] == "the State of Texas"
+
+
 def test_parse_document_tool_downloads_urls(mcp_settings: Settings, doc_server: DocServer) -> None:
     url = doc_server.serve("/in/invoice.pdf", (EXAMPLES / "invoice_multipage.pdf").read_bytes())
     result = mcp_server.parse_document(url)
@@ -90,7 +134,7 @@ def test_mcp_server_lists_and_calls_the_tools(mcp_settings: Settings) -> None:
         return tools, extracted, parsed
 
     tools, extracted, parsed = asyncio.run(roundtrip())
-    assert sorted(t.name for t in tools) == ["extract_document", "parse_document"]
+    assert sorted(t.name for t in tools) == ["ask_document", "extract_document", "parse_document"]
     assert isinstance(extracted, CallToolResult)
     assert isinstance(parsed, CallToolResult)
     extracted_text = extracted.content[0]

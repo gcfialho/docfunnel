@@ -12,6 +12,19 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from docfunnel.tokens import estimate_tokens
+
+__all__ = [
+    "CompletionRequest",
+    "CompletionResponse",
+    "LLMProvider",
+    "Message",
+    "ProviderError",
+    "ProviderNotConfiguredError",
+    "Role",
+    "estimate_tokens",
+]
+
 Role = Literal["system", "user", "assistant"]
 
 
@@ -106,8 +119,3 @@ class LLMProvider(Protocol):
     name: str
 
     def complete(self, request: CompletionRequest) -> CompletionResponse: ...
-
-
-def estimate_tokens(text: str) -> int:
-    """Rough token estimate (~4 characters per token) for providers that do not report usage."""
-    return max(1, round(len(text) / 4))

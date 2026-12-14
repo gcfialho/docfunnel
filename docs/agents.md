@@ -10,8 +10,9 @@ The bridge is an [MCP](https://modelcontextprotocol.io) server over stdio, so on
 | --- | --- | --- | --- |
 | `parse_document` | `source` (local path or http(s) URL), `format` (`markdown` or `text`), `pages` (list of page numbers), `max_chars` (default 40,000) | `content`, plus `page_count`, a per-page summary (`route`, `source`, `chars`, `error`) and `truncated` | No |
 | `extract_document` | `source` or `text`; optional `route` (`text`, `hybrid-ocr`, `hybrid`, `native`) | Receipt or invoice fields, per-field confidence, business-rule `issues`, `needs_review` with reasons, token and cost totals | Yes, with the model set by `DOCFUNNEL_PROVIDER` / `DOCFUNNEL_MODEL` |
+| `ask_document` | `question` plus `source` or `text`; optional `context` (`retrieve`, `full`, `auto`), `retriever` (`bm25`, `dense`, `hybrid`), `top_k` | The answer (or `null`), citations with chunk id, quote, page and character span, each checked against the document; `needs_review` with reasons; token and cost totals | Yes, with the model set by `DOCFUNNEL_PROVIDER` / `DOCFUNNEL_MODEL` |
 
-Both tools are annotated read-only, non-destructive, idempotent and open-world (they may fetch URLs, and extraction calls an LLM API), so hosts can decide when to ask before a call. `parse_document` works on any document and needs no API key. `extract_document` only knows the receipt and invoice schema; its default provider, `fake`, is the offline test double, so set a real provider for real documents.
+All three tools are annotated read-only, non-destructive, idempotent and open-world (they may fetch URLs, and extract and ask call an LLM API), so hosts can decide when to ask before a call. `parse_document` works on any document and needs no API key. `extract_document` only knows the receipt and invoice schema; its default provider, `fake`, is the offline test double, so set a real provider for real documents.
 
 ## Run the server
 
@@ -81,7 +82,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-MCP tools need explicit permission: `allowed_tools` takes the full names, `mcp__docfunnel__parse_document` and `mcp__docfunnel__extract_document`, or `mcp__docfunnel__*` for both. See the [Agent SDK MCP guide](https://code.claude.com/docs/en/agent-sdk/mcp).
+MCP tools need explicit permission: `allowed_tools` takes the full names, `mcp__docfunnel__parse_document`, `mcp__docfunnel__extract_document` and `mcp__docfunnel__ask_document`, or `mcp__docfunnel__*` for all of them. See the [Agent SDK MCP guide](https://code.claude.com/docs/en/agent-sdk/mcp).
 
 ## OpenAI Agents SDK
 

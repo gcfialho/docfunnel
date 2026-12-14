@@ -21,11 +21,11 @@ from __future__ import annotations
 import logging
 import random
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TypedDict
+from typing import Any, TypedDict
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from docfunnel.extract.pricing import PriceTable
 from docfunnel.extract.prompts import (
@@ -108,7 +108,45 @@ def _sum_known(values: Iterable[int | None]) -> int | None:
     return sum(known) if known else None
 
 
+def summarize_usage(calls: Sequence[CallRecord], latency_ms: float) -> UsageSummary:
+    """Totals over calls; one unpriced call makes the total cost unknown, not too low."""
+    known_costs = [c.cost_usd for c in calls if c.cost_usd is not None]
+    return UsageSummary(
+        calls=len(calls),
+        input_tokens=sum(c.input_tokens for c in calls),
+        output_tokens=sum(c.output_tokens for c in calls),
+        reasoning_tokens=_sum_known(c.reasoning_tokens for c in calls),
+        cost_usd=round(sum(known_costs), 8) if len(known_costs) == len(calls) else None,
+        latency_ms=round(latency_ms, 3),
+    )
+
+
+@dataclass(frozen=True)
+class StructuredOutcome[OutputT: BaseModel]:
+    """Result of :meth:`Extractor.run_structured`: the validated output, if any, and accounting."""
+
+    output: OutputT | None
+    target: ModelTarget | None
+    calls: list[CallRecord]
+    used_fallback: bool
+    latency_ms: float
+
+    @property
+    def usage(self) -> UsageSummary:
+        return summarize_usage(self.calls, self.latency_ms)
+
+    @property
+    def first_attempt_valid(self) -> bool:
+        return bool(self.calls) and self.calls[0].status == "ok"
+
+
 class Extractor:
+    """The LLM call engine: retries, repair turns, fallback and per-call accounting.
+
+    :meth:`extract` is the receipt/invoice extraction task; :meth:`run_structured` runs
+    any prompt whose answer must validate against a pydantic model (used by ask mode).
+    """
+
     def __init__(
         self,
         targets: Sequence[ModelTarget],
@@ -148,35 +186,84 @@ class Extractor:
         if len(text) > MAX_DOCUMENT_CHARS:
             raise ValueError(f"document exceeds {MAX_DOCUMENT_CHARS} characters")
 
-        calls: list[CallRecord] = []
         started = self._clock()
         prompt = user_prompt(text) if text.strip() else ATTACHED_DOCUMENT_PROMPT
-        base = [Message("system", system_prompt(self.compact_output)), Message("user", prompt)]
+        outcome = self.run_structured(
+            [Message("system", system_prompt(self.compact_output)), Message("user", prompt)],
+            ReceiptExtraction,
+            schema=output_schema(compact=self.compact_output),
+            purpose="extract",
+            attachments=files,
+            preprocess=expand_compact_items if self.compact_output else None,
+        )
+        return self._finish(
+            outcome.output,
+            outcome.target,
+            outcome.calls,
+            started,
+            used_fallback=outcome.used_fallback,
+        )
 
+    def run_structured[OutputT: BaseModel](
+        self,
+        messages: Sequence[Message],
+        output_type: type[OutputT],
+        *,
+        schema: Mapping[str, Any] | None = None,
+        purpose: CallPurpose = "extract",
+        attachments: Sequence[Attachment] = (),
+        preprocess: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> StructuredOutcome[OutputT]:
+        """Call the model chain until one answer validates as ``output_type``.
+
+        ``schema`` is sent as a native structured-output constraint where the model
+        supports it; ``preprocess`` reshapes the parsed JSON before validation. Never
+        raises on bad model output: ``output`` is ``None`` when every target failed.
+        """
+        calls: list[CallRecord] = []
+        files = tuple(attachments)
+        started = self._clock()
         for index, target in enumerate(self.targets):
-            document = self._run_target(target, list(base), calls, files)
-            if document is not None:
-                return self._finish(document, target, calls, started, used_fallback=index > 0)
+            output = self._run_target(
+                target,
+                list(messages),
+                calls,
+                output_type,
+                schema=schema,
+                purpose=purpose,
+                attachments=files,
+                preprocess=preprocess,
+            )
+            if output is not None:
+                return StructuredOutcome(
+                    output, target, calls, index > 0, (self._clock() - started) * 1000
+                )
             logger.warning(
                 "target %s exhausted; %s",
                 target.label,
                 "falling back" if index + 1 < len(self.targets) else "giving up",
             )
+        return StructuredOutcome(
+            None, None, calls, len(self.targets) > 1, (self._clock() - started) * 1000
+        )
 
-        return self._finish(None, None, calls, started, used_fallback=len(self.targets) > 1)
-
-    def _run_target(
+    def _run_target[OutputT: BaseModel](
         self,
         target: ModelTarget,
         messages: list[Message],
         calls: list[CallRecord],
-        attachments: tuple[Attachment, ...] = (),
-    ) -> ReceiptExtraction | None:
-        schema = output_schema(compact=self.compact_output)
+        output_type: type[OutputT],
+        *,
+        schema: Mapping[str, Any] | None,
+        purpose: CallPurpose,
+        attachments: tuple[Attachment, ...],
+        preprocess: Callable[[dict[str, Any]], dict[str, Any]] | None,
+    ) -> OutputT | None:
+        base = len(messages)
         for attempt in range(1, self.retry.max_attempts + 1):
             if attempt > 1:
                 self._sleep(self.retry.delay(attempt - 1, self._rng))
-            purpose: CallPurpose = "repair" if len(messages) > 2 else "extract"
+            call_purpose: CallPurpose = "repair" if len(messages) > base else purpose
             request = CompletionRequest(
                 model=target.model,
                 messages=tuple(messages),
@@ -189,7 +276,9 @@ class Extractor:
                 response = target.provider.complete(request)
             except ProviderError as exc:
                 calls.append(
-                    self._record(target, attempt, purpose, "provider_error", t0, error=str(exc))
+                    self._record(
+                        target, attempt, call_purpose, "provider_error", t0, error=str(exc)
+                    )
                 )
                 if not exc.retryable:
                     return None
@@ -203,13 +292,13 @@ class Extractor:
             }
             try:
                 data = parse_json_object(response.text)
-                if self.compact_output:
-                    data = expand_compact_items(data)
-                document = ReceiptExtraction.model_validate(data)
+                if preprocess is not None:
+                    data = preprocess(data)
+                output = output_type.model_validate(data)
             except OutputParseError as exc:
                 calls.append(
                     self._record(
-                        target, attempt, purpose, "invalid_json", t0, error=str(exc), **record
+                        target, attempt, call_purpose, "invalid_json", t0, error=str(exc), **record
                     )
                 )
                 errors = [f"output is not a valid JSON object ({exc})"]
@@ -219,7 +308,7 @@ class Extractor:
                     self._record(
                         target,
                         attempt,
-                        purpose,
+                        call_purpose,
                         "schema_error",
                         t0,
                         error="; ".join(errors),
@@ -227,11 +316,11 @@ class Extractor:
                     )
                 )
             else:
-                calls.append(self._record(target, attempt, purpose, "ok", t0, **record))
-                return document
+                calls.append(self._record(target, attempt, call_purpose, "ok", t0, **record))
+                return output
 
             messages = [
-                *messages[:2],
+                *messages[:base],
                 Message("assistant", response.text),
                 Message("user", repair_prompt(response.text, errors)),
             ]
@@ -279,16 +368,7 @@ class Extractor:
     ) -> ExtractionResult:
         issues = check_business_rules(document, self.review) if document else []
         needs_review, reasons = review_decision(document, issues, self.review)
-        known_costs = [c.cost_usd for c in calls if c.cost_usd is not None]
-        usage = UsageSummary(
-            calls=len(calls),
-            input_tokens=sum(c.input_tokens for c in calls),
-            output_tokens=sum(c.output_tokens for c in calls),
-            reasoning_tokens=_sum_known(c.reasoning_tokens for c in calls),
-            # One unpriced call makes the total unknown rather than silently too low.
-            cost_usd=round(sum(known_costs), 8) if len(known_costs) == len(calls) else None,
-            latency_ms=round((self._clock() - started) * 1000, 3),
-        )
+        usage = summarize_usage(calls, (self._clock() - started) * 1000)
         return ExtractionResult(
             document=document,
             schema_valid=document is not None,

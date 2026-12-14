@@ -10,6 +10,7 @@ from docfunnel.parse.pipeline import (
     UnsupportedDocumentError,
     parse_documents,
     parse_file,
+    parse_text,
 )
 
 __all__ = [
@@ -26,5 +27,6 @@ __all__ = [
     "decide_route",
     "parse_documents",
     "parse_file",
+    "parse_text",
     "to_markdown",
 ]

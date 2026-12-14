@@ -1,13 +1,13 @@
 [project]
 name = "docfunnel"
 version = "0.1.0"
-description = "Proof of concept: does parsing PDFs on the CPU (text layer, OCR per page) before an LLM extracts their data pay off? Pipeline, evals and results against real models."
+description = "Proof of concept: does parsing PDFs on the CPU (text layer, OCR per page) before an LLM extracts their data, or answers questions about them with verified citations, pay off? Pipeline, evals and results against real models."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Guilherme Fialho", email = "guilhermec.fialho@gmail.com" }]
 requires-python = ">=3.12"
-keywords = ["llm", "document-ai", "ocr", "pdf", "evals", "pydantic", "structured-output", "invoices"]
+keywords = ["llm", "document-ai", "ocr", "pdf", "rag", "retrieval", "citations", "evals", "pydantic", "structured-output", "invoices"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Environment :: Console",
@@ -43,6 +43,9 @@ pdf = ["pypdfium2>=5.0"]
 ocr = ["pypdfium2>=5.0", "rapidocr>=3.0", "onnxruntime>=1.20", "pillow>=10.0"]
 tesseract = ["pypdfium2>=5.0", "pytesseract>=0.3.10", "pillow>=10.0"]
 synthetic = ["pypdfium2>=5.0", "reportlab>=4.2", "pillow>=10.0", "numpy>=1.26"]
+# Dense retrieval: static embeddings (model2vec, MIT; numpy only, no torch). The model
+# (minishlab/potion-base-8M, MIT, ~30 MB) is downloaded from the Hugging Face Hub on first use.
+retrieve = ["model2vec>=0.10"]
 cpu = ["docfunnel[pdf,ocr]"]
 
 [project.scripts]

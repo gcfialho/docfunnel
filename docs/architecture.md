@@ -127,7 +127,7 @@ src/docfunnel/
 ├── service.py             # process-wide extractor shared by the API and the MCP server
 ├── cli.py                 # `docfunnel` command line
 ├── api.py                 # FastAPI app
-└── mcp_server.py          # MCP server with the parse_document and extract_document tools
+└── mcp_server.py          # MCP server with the parse_document, extract_document and ask_document tools
 ```
 
 Dependencies point one way: `parse` knows nothing about LLMs; `extract` knows nothing about PDFs (`loaders.py` and `inputs.py` join them); `evals` and `datasets` depend on the stages, never the reverse. Heavy optional dependencies (pypdfium2, RapidOCR, Tesseract, ReportLab, the provider SDKs) are imported inside the functions that need them, so the core installs and imports without any extra.

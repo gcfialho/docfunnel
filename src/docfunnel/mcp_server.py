@@ -1,16 +1,18 @@
-"""MCP server: lets an agent read and extract documents by path or URL (extra ``mcp``).
+"""MCP server: lets an agent read, extract and question documents by path or URL (extra ``mcp``).
 
 Run it over stdio for any MCP client (Claude Code, the Claude Agent SDK, Gemini CLI,
 the OpenAI Agents SDK, LiteLLM's MCP gateway, IDEs)::
 
     uv run --extra mcp docfunnel mcp
 
-Two tools:
+Three tools:
 
 * ``parse_document``: the document as Markdown, one ``## Page N`` section per page,
   with the route each page took. No LLM call, so it is cheap to call on every file.
 * ``extract_document``: receipt or invoice fields as validated JSON, with a review
   decision. Uses the model configured with the ``DOCFUNNEL_*`` environment variables.
+* ``ask_document``: an answer to a question about any document, with citations (chunk,
+  verbatim quote, page, character span) checked against the text in code.
 
 ``source`` is a local path or an ``http(s)://`` URL. What the server may read follows
 :meth:`docfunnel.config.Settings.fetch_policy`: local paths inside
@@ -27,11 +29,15 @@ import functools
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+from docfunnel.ask import AskOptions, ask
+from docfunnel.ask.schema import ContextStrategy
 from docfunnel.library import extract_document as _extract
 from docfunnel.library import parse_document as _parse
+from docfunnel.parse import parse_text
 from docfunnel.parse.markdown import to_markdown
 from docfunnel.parse.ocr import OcrUnavailableError
 from docfunnel.providers.base import ProviderNotConfiguredError
+from docfunnel.retrieval.search import RetrieverName
 from docfunnel.service import get_extractor, get_settings
 
 if TYPE_CHECKING:
@@ -53,9 +59,9 @@ EXTRACT_DESCRIPTION = (
     "Only for receipts and invoices; use parse_document to read other documents."
 )
 
-# MCP tool annotations, in the protocol's field names. Both tools only read: temporary
+# MCP tool annotations, in the protocol's field names. All tools only read: temporary
 # downloads are deleted when the call ends, so they are read-only, non-destructive and
-# idempotent. Both are open-world: they may fetch URLs, and extraction calls an LLM API.
+# idempotent. All are open-world: they may fetch URLs, and extract and ask call an LLM API.
 ANNOTATIONS: dict[str, dict[str, str | bool]] = {
     "parse_document": {
         "title": "Parse document",
@@ -71,7 +77,22 @@ ANNOTATIONS: dict[str, dict[str, str | bool]] = {
         "idempotentHint": True,
         "openWorldHint": True,
     },
+    "ask_document": {
+        "title": "Ask a question about a document",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": True,
+    },
 }
+
+ASK_DESCRIPTION = (
+    "Answer a question about one document (contract, invoice, report). Pass `source` "
+    "(local path or http(s) URL of a PDF, image or text file) or `text`. The answer comes "
+    "with citations (chunk id, verbatim quote, page, character span) that are checked "
+    "against the document; invalid ones are flagged in review_reasons. context='retrieve' "
+    "sends only the top_k most relevant chunks (cheaper); 'full' sends the whole document."
+)
 
 
 def parse_document(
@@ -139,6 +160,26 @@ def extract_document(
     return result.model_dump(mode="json", exclude={"calls"})
 
 
+def ask_document(
+    question: str,
+    source: str | None = None,
+    text: str | None = None,
+    context: ContextStrategy = "retrieve",
+    retriever: RetrieverName = "bm25",
+    top_k: int = 5,
+) -> dict[str, Any]:
+    """Answer ``question`` from ``source`` or ``text``, with verified citations."""
+    if (source is None) == (text is None):
+        raise ValueError("provide exactly one of 'source' or 'text'")
+    if source is not None:
+        document = _parse(source, fetch=get_settings().fetch_policy())
+    else:
+        document = parse_text((text or "").split("\f"), doc_id="text")
+    options = AskOptions(context=context, retriever=retriever, top_k=top_k)
+    result = ask(document, question, get_extractor(), options)
+    return result.model_dump(mode="json", exclude={"calls"})
+
+
 # Failures the caller can act on: a bad source, a blocked URL, a missing page, a missing
 # extra or API key. Their message reaches the model; anything else is reported as a crash.
 ANTICIPATED = (ValueError, OSError, ImportError, OcrUnavailableError, ProviderNotConfiguredError)
@@ -182,6 +223,7 @@ def build_server() -> MCPServer:
     for name, fn, description in (
         ("parse_document", parse_document, PARSE_DESCRIPTION),
         ("extract_document", extract_document, EXTRACT_DESCRIPTION),
+        ("ask_document", ask_document, ASK_DESCRIPTION),
     ):
         annotations = ToolAnnotations.model_validate(ANNOTATIONS[name])
         server.tool(

@@ -903,7 +903,10 @@ def render_pdf(spec: _DocSpec) -> bytes:
 
 
 def write_pdf_dataset(out_dir: Path, n: int = 50, seed: int = 11) -> list[DocTruth]:
-    """Write ``{id}.pdf`` files and ``manifest.jsonl`` (ground truth) into ``out_dir``."""
+    """Write ``{id}.pdf`` files, ``manifest.jsonl`` (ground truth) and ``qa.jsonl``
+    (question/answer pairs with gold evidence, :mod:`docfunnel.datasets.qa`)."""
+    from docfunnel.datasets.qa import QA_NAME, generate_qa, write_qa
+
     out_dir.mkdir(parents=True, exist_ok=True)
     truths = []
     with (out_dir / MANIFEST_NAME).open("w", encoding="utf-8") as manifest:
@@ -911,6 +914,7 @@ def write_pdf_dataset(out_dir: Path, n: int = 50, seed: int = 11) -> list[DocTru
             (out_dir / spec.truth.file).write_bytes(render_pdf(spec))
             manifest.write(json.dumps(spec.truth.to_json(), ensure_ascii=False) + "\n")
             truths.append(spec.truth)
+    write_qa(generate_qa(truths), out_dir / QA_NAME)
     return truths
 
 
